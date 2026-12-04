@@ -259,3 +259,38 @@ export interface RippleGraphData {
   nodes: RippleNode[];
   edges: RippleEdge[];
 }
+
+export interface HomeData {
+  todayDate: string;
+  hasTodayContent: boolean;
+  onThisDay: ThemeMoment[];
+  recentMoments: ThemeMoment[];
+  heatmapDays: Array<{ date: string; count: number }>;
+  counts: {
+    people: number;
+    books: number;
+    themes: number;
+    growth: number;
+    unrated: number;
+  };
+}
+
+export interface ExportBundle {
+  exportedAt: string;
+  version: 1;
+  entries: Entry[];
+  blocks: Block[];
+  entities: Entity[];
+  block_entities: Array<{
+    block_id: string;
+    entity_id: string;
+    relation: BlockRelation | null;
+    value: number | null;
+  }>;
+  block_links: Array<{
+    from_block: string;
+    to_block: string;
+    kind: BlockLinkKind;
+  }>;
+  media: MediaItem[];
+}

@@ -15,9 +15,11 @@ import type {
   Entry,
   EntrySummary,
   EntryWithBlocks,
+  ExportBundle,
   GrowthPoint,
   GrowthTraitDetail,
   GrowthTraitSummary,
+  HomeData,
   MediaItem,
   PersonDetail,
   PersonMeta,
@@ -1705,4 +1707,345 @@ export async function getBlockRipple(
 
   nodes.sort((a, b) => a.depth - b.depth || a.entryDate.localeCompare(b.entryDate));
   return { rootBlockId, nodes, edges };
+}
+
+export async function getHomeData(todayDate: string): Promise<HomeData> {
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+
+  if (!user) {
+    return {
+      todayDate,
+      hasTodayContent: false,
+      onThisDay: [],
+      recentMoments: [],
+      heatmapDays: [],
+      counts: { people: 0, books: 0, themes: 0, growth: 0, unrated: 0 },
+    };
+  }
+
+  const mmDd = todayDate.slice(5); // MM-DD
+  const [y, m, d] = todayDate.split("-").map(Number) as [number, number, number];
+  const startDt = new Date(Date.UTC(y, m - 1, d - 364));
+  const yearStart = `${startDt.getUTCFullYear()}-${String(
+    startDt.getUTCMonth() + 1
+  ).padStart(2, "0")}-${String(startDt.getUTCDate()).padStart(2, "0")}`;
+
+  const [entriesRes, entitiesRes, unratedRes] = await Promise.all([
+    supabase
+      .from("entries")
+      .select("id, date")
+      .eq("user_id", user.id)
+      .order("date", { ascending: false }),
+    supabase
+      .from("entities")
+      .select("id, type")
+      .eq("user_id", user.id),
+    supabase
+      .from("blocks")
+      .select("id, plain_text")
+      .eq("user_id", user.id)
+      .is("importance", null),
+  ]);
+
+  if (entriesRes.error) throw new Error(entriesRes.error.message);
+  if (entitiesRes.error) throw new Error(entitiesRes.error.message);
+  if (unratedRes.error) throw new Error(unratedRes.error.message);
+
+  const allEntries = (entriesRes.data ?? []) as Array<{ id: string; date: string }>;
+  const todayEntry = allEntries.find((e) => e.date === todayDate) ?? null;
+  const onThisDayEntries = allEntries.filter(
+    (e) => e.date < todayDate && e.date.slice(5) === mmDd
+  );
+  const yearEntries = allEntries.filter(
+    (e) => e.date >= yearStart && e.date <= todayDate
+  );
+
+  // Check today's content + heatmap block counts
+  const yearEntryIds = yearEntries.map((e) => e.id);
+  const entryDateById = new Map(allEntries.map((e) => [e.id, e.date]));
+  const countsByDate = new Map<string, number>();
+  let hasTodayContent = false;
+
+  if (yearEntryIds.length > 0) {
+    const { data: yearBlocks, error: ybErr } = await supabase
+      .from("blocks")
+      .select("id, entry_id, plain_text, content")
+      .in("entry_id", yearEntryIds)
+      .eq("user_id", user.id);
+
+    if (ybErr) throw new Error(ybErr.message);
+
+    for (const b of yearBlocks ?? []) {
+      const dt = entryDateById.get(b.entry_id as string);
+      if (!dt) continue;
+      const text = (
+        (b.plain_text as string | null) ??
+        ((b.content as { text?: string } | null)?.text ?? "")
+      ).trim();
+      const isPhoto =
+        (b.content as { type?: string } | null)?.type === "photoBlock";
+      if (!text && !isPhoto) continue;
+      countsByDate.set(dt, (countsByDate.get(dt) ?? 0) + 1);
+      if (todayEntry && b.entry_id === todayEntry.id) {
+        hasTodayContent = true;
+      }
+    }
+  }
+
+  const heatmapDays: Array<{ date: string; count: number }> = [];
+  for (let offset = 364; offset >= 0; offset--) {
+    const cur = new Date(Date.UTC(y, m - 1, d - offset));
+    const ds = `${cur.getUTCFullYear()}-${String(
+      cur.getUTCMonth() + 1
+    ).padStart(2, "0")}-${String(cur.getUTCDate()).padStart(2, "0")}`;
+    heatmapDays.push({ date: ds, count: countsByDate.get(ds) ?? 0 });
+  }
+
+  // Build On This Day moments
+  const onThisDay: ThemeMoment[] = [];
+  if (onThisDayEntries.length > 0) {
+    const otdIds = onThisDayEntries.map((e) => e.id);
+    const { data: otdBlocks } = await supabase
+      .from("blocks")
+      .select(
+        "id, entry_id, position, plain_text, content, sentiment, importance"
+      )
+      .in("entry_id", otdIds)
+      .eq("user_id", user.id)
+      .order("position", { ascending: true });
+
+    const otdBlockIds = (otdBlocks ?? []).map((b) => b.id as string);
+    const [otdTagsRes, otdMediaRes] =
+      otdBlockIds.length > 0
+        ? await Promise.all([
+            supabase
+              .from("block_entities")
+              .select("block_id, entity:entities(*)")
+              .in("block_id", otdBlockIds)
+              .eq("user_id", user.id),
+            supabase
+              .from("media")
+              .select("*")
+              .in("block_id", otdBlockIds)
+              .eq("user_id", user.id)
+              .returns<MediaItem[]>(),
+          ])
+        : [{ data: [] }, { data: [] }];
+
+    const otdTagsMap = new Map<string, Entity[]>();
+    for (const row of otdTagsRes.data ?? []) {
+      const rawEnt = Array.isArray(row.entity) ? row.entity[0] : row.entity;
+      if (!rawEnt) continue;
+      const list = otdTagsMap.get(row.block_id) ?? [];
+      list.push(rawEnt as Entity);
+      otdTagsMap.set(row.block_id, list);
+    }
+
+    const signedOtdMedia = await signMediaUrls(
+      supabase,
+      (otdMediaRes.data as MediaItem[]) ?? []
+    );
+    const otdMediaMap = new Map<string, MediaItem[]>();
+    for (const pm of signedOtdMedia) {
+      if (!pm.block_id) continue;
+      const list = otdMediaMap.get(pm.block_id) ?? [];
+      list.push(pm);
+      otdMediaMap.set(pm.block_id, list);
+    }
+
+    // One representative card per past year (first block with text or photo)
+    const blocksByEntry = new Map<string, typeof otdBlocks>();
+    for (const b of otdBlocks ?? []) {
+      const list = blocksByEntry.get(b.entry_id as string) ?? [];
+      list.push(b);
+      blocksByEntry.set(b.entry_id as string, list);
+    }
+
+    for (const entry of onThisDayEntries) {
+      const eBlocks = blocksByEntry.get(entry.id) ?? [];
+      const firstRich =
+        eBlocks.find(
+          (b) =>
+            (b.plain_text ?? "").trim().length > 0 ||
+            (otdMediaMap.get(b.id)?.length ?? 0) > 0
+        ) ?? null;
+      if (!firstRich) continue;
+
+      const content = (firstRich.content ?? {}) as {
+        text?: string;
+        caption?: string;
+        alt?: string;
+      };
+      const entryMedia = eBlocks.flatMap((b) => otdMediaMap.get(b.id) ?? []);
+      const tags = otdTagsMap.get(firstRich.id) ?? [];
+
+      onThisDay.push({
+        blockId: firstRich.id,
+        entryDate: entry.date,
+        year: Number(entry.date.slice(0, 4)),
+        text: (
+          firstRich.plain_text ??
+          content.text ??
+          content.caption ??
+          ""
+        ).trim(),
+        sentiment: (firstRich.sentiment as Sentiment | null) ?? null,
+        importance:
+          typeof firstRich.importance === "number" ? firstRich.importance : null,
+        tags,
+        media: entryMedia.slice(0, 1).map((pm) => ({
+          ...pm,
+          entryDate: entry.date,
+          caption: content.caption ?? null,
+          alt: content.alt ?? null,
+          tags,
+        })),
+      });
+    }
+  }
+
+  // Recent moments: prioritize importance >= 6 or trait-tagged blocks, fallback to recent
+  const { data: recentRaw } = await supabase
+    .from("blocks")
+    .select(
+      "id, plain_text, content, sentiment, importance, created_at, entry:entries(date)"
+    )
+    .eq("user_id", user.id)
+    .order("created_at", { ascending: false })
+    .limit(24);
+
+  const recentCandidates = (recentRaw ?? []).filter((b) => {
+    const t = ((b.plain_text as string | null) ?? "").trim();
+    return t.length > 0;
+  });
+
+  const prioritized = [
+    ...recentCandidates.filter((b) => ((b.importance as number | null) ?? 0) >= 6),
+    ...recentCandidates.filter((b) => ((b.importance as number | null) ?? 0) < 6),
+  ].slice(0, 3);
+
+  const recentIds = prioritized.map((b) => b.id as string);
+  const recentTagsMap = new Map<string, Entity[]>();
+  if (recentIds.length > 0) {
+    const { data: rTags } = await supabase
+      .from("block_entities")
+      .select("block_id, entity:entities(*)")
+      .in("block_id", recentIds)
+      .eq("user_id", user.id);
+
+    for (const row of rTags ?? []) {
+      const rawEnt = Array.isArray(row.entity) ? row.entity[0] : row.entity;
+      if (!rawEnt) continue;
+      const list = recentTagsMap.get(row.block_id) ?? [];
+      list.push(rawEnt as Entity);
+      recentTagsMap.set(row.block_id, list);
+    }
+  }
+
+  const recentMoments: ThemeMoment[] = prioritized
+    .map((row): ThemeMoment | null => {
+      const rawEntry = Array.isArray(row.entry) ? row.entry[0] : row.entry;
+      const entryDate = (rawEntry as { date?: string } | null)?.date ?? "";
+      if (!entryDate) return null;
+      return {
+        blockId: row.id as string,
+        entryDate,
+        year: Number(entryDate.slice(0, 4)),
+        text: ((row.plain_text as string | null) ?? "").trim(),
+        sentiment: (row.sentiment as Sentiment | null) ?? null,
+        importance:
+          typeof row.importance === "number" ? row.importance : null,
+        tags: recentTagsMap.get(row.id as string) ?? [],
+        media: [] as MediaItem[],
+      };
+    })
+    .filter((m): m is ThemeMoment => m !== null);
+
+  const allEnts = entitiesRes.data ?? [];
+  const counts = {
+    people: allEnts.filter((e) => e.type === "person").length,
+    books: allEnts.filter((e) => e.type === "book").length,
+    themes: allEnts.filter((e) => e.type === "theme").length,
+    growth: allEnts.filter((e) => e.type === "trait").length,
+    unrated: (unratedRes.data ?? []).filter(
+      (b) => ((b.plain_text as string | null) ?? "").trim().length > 0
+    ).length,
+  };
+
+  return {
+    todayDate,
+    hasTodayContent,
+    onThisDay,
+    recentMoments,
+    heatmapDays,
+    counts,
+  };
+}
+
+export async function getExportBundle(): Promise<ExportBundle> {
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+
+  if (!user) {
+    throw new Error("Unauthorized");
+  }
+
+  const [entriesRes, blocksRes, entitiesRes, beRes, linksRes, mediaRes] =
+    await Promise.all([
+      supabase
+        .from("entries")
+        .select("*")
+        .eq("user_id", user.id)
+        .order("date", { ascending: true })
+        .returns<Entry[]>(),
+      supabase
+        .from("blocks")
+        .select("*")
+        .eq("user_id", user.id)
+        .order("position", { ascending: true })
+        .returns<Block[]>(),
+      supabase
+        .from("entities")
+        .select("*")
+        .eq("user_id", user.id)
+        .order("type", { ascending: true })
+        .order("name", { ascending: true })
+        .returns<Entity[]>(),
+      supabase
+        .from("block_entities")
+        .select("block_id, entity_id, relation, value")
+        .eq("user_id", user.id),
+      supabase
+        .from("block_links")
+        .select("from_block, to_block, kind")
+        .eq("user_id", user.id),
+      supabase
+        .from("media")
+        .select("*")
+        .eq("user_id", user.id)
+        .returns<MediaItem[]>(),
+    ]);
+
+  if (entriesRes.error) throw new Error(entriesRes.error.message);
+  if (blocksRes.error) throw new Error(blocksRes.error.message);
+  if (entitiesRes.error) throw new Error(entitiesRes.error.message);
+  if (beRes.error) throw new Error(beRes.error.message);
+  if (linksRes.error) throw new Error(linksRes.error.message);
+  if (mediaRes.error) throw new Error(mediaRes.error.message);
+
+  return {
+    exportedAt: new Date().toISOString(),
+    version: 1,
+    entries: entriesRes.data ?? [],
+    blocks: blocksRes.data ?? [],
+    entities: entitiesRes.data ?? [],
+    block_entities: (beRes.data ?? []) as ExportBundle["block_entities"],
+    block_links: (linksRes.data ?? []) as ExportBundle["block_links"],
+    media: mediaRes.data ?? [],
+  };
 }

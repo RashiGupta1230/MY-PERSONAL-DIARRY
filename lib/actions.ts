@@ -1150,3 +1150,59 @@ export async function getBlockRippleAction(
   await requireUser();
   return getBlockRipple(rootBlockId);
 }
+
+export async function renameEntityAction(input: {
+  entityId: string;
+  name: string;
+}): Promise<Entity> {
+  const { supabase, user } = await requireUser();
+  const cleanName = input.name.trim();
+  if (!cleanName) throw new Error("Name cannot be empty.");
+
+  const { data, error } = await supabase
+    .from("entities")
+    .update({ name: cleanName, slug: slugify(cleanName) })
+    .eq("id", input.entityId)
+    .eq("user_id", user.id)
+    .select("*")
+    .single<Entity>();
+
+  if (error || !data) {
+    throw new Error(error?.message ?? "Could not rename entity.");
+  }
+
+  revalidatePath("/themes");
+  revalidatePath("/settings");
+  revalidatePath("/journal");
+  revalidatePath("/");
+  return data;
+}
+
+export async function deleteEntityAction(entityId: string): Promise<void> {
+  const { supabase, user } = await requireUser();
+
+  const { error } = await supabase
+    .from("entities")
+    .delete()
+    .eq("id", entityId)
+    .eq("user_id", user.id);
+
+  if (error) throw new Error(error.message);
+
+  revalidatePath("/themes");
+  revalidatePath("/settings");
+  revalidatePath("/journal");
+  revalidatePath("/");
+}
+
+export async function updatePasswordAction(
+  newPassword: string
+): Promise<{ error?: string }> {
+  if (newPassword.length < 6) {
+    return { error: "Password must be at least 6 characters." };
+  }
+  const { supabase } = await requireUser();
+  const { error } = await supabase.auth.updateUser({ password: newPassword });
+  if (error) return { error: error.message };
+  return {};
+}
