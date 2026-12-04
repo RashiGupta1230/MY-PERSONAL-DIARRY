@@ -1,11 +1,17 @@
-import PhasePlaceholder from "@/components/PhasePlaceholder";
+import { listThemeSummaries } from "@/lib/queries";
+import { PageHeader } from "@/components/PageHeader";
+import { ThemesIndexClient } from "@/components/ThemesIndexClient";
 
-export default function ThemesIndexPage() {
+export default async function ThemesIndexPage() {
+  const themes = await listThemeSummaries();
+
   return (
-    <PhasePlaceholder
-      title="Themes"
-      subtitle="Your threads across the years."
-      message="Themes timelines arrive in Phase 2. Keep tagging paragraphs with #theme as you write."
-    />
+    <div>
+      <PageHeader
+        title="Themes"
+        subtitle="The recurring threads across your years."
+      />
+      <ThemesIndexClient themes={themes} />
+    </div>
   );
 }

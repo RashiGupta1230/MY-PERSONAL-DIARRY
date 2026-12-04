@@ -27,6 +27,8 @@ export interface BlockContent {
   text: string;
   node: TipTapNodeJSON;
   note?: string;
+  caption?: string;
+  alt?: string;
 }
 
 export interface Block {
@@ -41,6 +43,22 @@ export interface Block {
   created_at: string;
 }
 
+export interface MediaItem {
+  id: string;
+  user_id: string;
+  block_id: string | null;
+  type: "photo" | "audio";
+  storage_path: string;
+  taken_at: string | null;
+  width: number | null;
+  height: number | null;
+  signedUrl?: string;
+  caption?: string | null;
+  alt?: string | null;
+  entryDate?: string;
+  tags?: Entity[];
+}
+
 export interface BlockEntityTag {
   entity: Entity;
   relation: BlockRelation | null;
@@ -49,6 +67,7 @@ export interface BlockEntityTag {
 
 export interface BlockWithTags extends Block {
   tags: BlockEntityTag[];
+  media: MediaItem[];
 }
 
 export interface Entry {
@@ -69,4 +88,35 @@ export interface EntrySummary {
   firstLine: string;
   blockCount: number;
   tags: Entity[];
+  thumbnail: MediaItem | null;
+}
+
+export interface ThemeSummary {
+  entity: Entity;
+  momentCount: number;
+  minYear: number | null;
+  maxYear: number | null;
+}
+
+export interface ThemeMoment {
+  blockId: string;
+  entryDate: string;
+  year: number;
+  text: string;
+  sentiment: Sentiment | null;
+  importance: number | null;
+  tags: Entity[];
+  media: MediaItem[];
+}
+
+export interface SearchBlockResult {
+  blockId: string;
+  entryDate: string;
+  text: string;
+  tags: Entity[];
+}
+
+export interface SearchResults {
+  blocks: SearchBlockResult[];
+  entities: Entity[];
 }

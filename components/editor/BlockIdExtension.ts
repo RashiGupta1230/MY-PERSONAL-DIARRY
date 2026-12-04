@@ -7,7 +7,7 @@ export const BlockIdExtension = Extension.create({
   addGlobalAttributes() {
     return [
       {
-        types: ["paragraph", "blockquote", "heading"],
+        types: ["paragraph", "blockquote", "heading", "photoBlock"],
         attributes: {
           blockId: {
             default: null,

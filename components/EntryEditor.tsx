@@ -4,11 +4,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { EditorContent, useEditor, type Editor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import Placeholder from "@tiptap/extension-placeholder";
+import { ImagePlus } from "lucide-react";
 import type {
   BlockContent,
   BlockWithTags,
   Entity,
   EntityType,
+  MediaItem,
   Sentiment,
   TipTapNodeJSON,
 } from "@/lib/types";
@@ -20,16 +22,27 @@ import {
   restoreBlockAction,
   saveEntryBlocks,
   updateBlockNoteAction,
+  uploadBlockPhotoAction,
 } from "@/lib/actions";
+import { preparePhotoForUpload } from "@/lib/photoClient";
 import { BlockIdExtension } from "@/components/editor/BlockIdExtension";
 import {
   createEntitySuggestionExtension,
   type SuggestionItem,
 } from "@/components/editor/EntitySuggestionExtension";
+import {
+  PhotoBlockExtension,
+  type PhotoBlockStorage,
+} from "@/components/editor/PhotoBlockExtension";
+import {
+  createSlashMenuExtension,
+  type SlashMenuItem,
+} from "@/components/editor/SlashMenuExtension";
 import { MarginColumn, type MarginBlockLayout } from "@/components/MarginColumn";
 import { SaveIndicator, type SaveStatus } from "@/components/SaveIndicator";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { UndoToast } from "@/components/UndoToast";
+import { Lightbox } from "@/components/Lightbox";
 
 interface EntryEditorProps {
   date: string;
@@ -53,7 +66,18 @@ interface DeletedBlockSnapshot {
   entities: Entity[];
 }
 
+interface BlockMediaState {
+  media?: MediaItem;
+  previewUrl?: string;
+  uploading?: boolean;
+}
+
 function extractNodePlainText(node: TipTapNodeJSON): string {
+  if (node.type === "photoBlock") {
+    const caption = String(node.attrs?.caption ?? "").trim();
+    const alt = String(node.attrs?.alt ?? "").trim();
+    return caption || alt || "";
+  }
   if (typeof node.text === "string") return node.text;
   if (!Array.isArray(node.content)) return "";
   return node.content.map(extractNodePlainText).join("");
@@ -107,6 +131,15 @@ function serializeDoc(
       (node.attrs?.blockId as string | undefined) ?? crypto.randomUUID();
     const text = extractNodePlainText(node);
     const note = notesMap[id];
+    const caption =
+      node.type === "photoBlock"
+        ? (node.attrs?.caption as string | undefined)
+        : undefined;
+    const alt =
+      node.type === "photoBlock"
+        ? (node.attrs?.alt as string | undefined)
+        : undefined;
+
     return {
       id,
       position: idx,
@@ -115,6 +148,8 @@ function serializeDoc(
         text,
         node,
         ...(note ? { note } : {}),
+        ...(caption ? { caption } : {}),
+        ...(alt ? { alt } : {}),
       },
     };
   });
@@ -141,6 +176,22 @@ export function EntryEditor({
       return map;
     }
   );
+  const tagsByBlockIdRef = useRef(tagsByBlockId);
+  tagsByBlockIdRef.current = tagsByBlockId;
+
+  const [mediaByBlockId, setMediaByBlockId] = useState<
+    Record<string, BlockMediaState>
+  >(() => {
+    const map: Record<string, BlockMediaState> = {};
+    for (const b of initialBlocks) {
+      if (b.media && b.media.length > 0) {
+        map[b.id] = { media: b.media[0] };
+      }
+    }
+    return map;
+  });
+  const mediaByBlockIdRef = useRef(mediaByBlockId);
+  mediaByBlockIdRef.current = mediaByBlockId;
 
   const notesByBlockIdRef = useRef<Record<string, string>>({});
   useEffect(() => {
@@ -172,14 +223,20 @@ export function EntryEditor({
   );
   const [marginLayouts, setMarginLayouts] = useState<MarginBlockLayout[]>([]);
   const [activeBlockId, setActiveBlockId] = useState<string | null>(null);
+  const activeBlockIdRef = useRef<string | null>(null);
+  activeBlockIdRef.current = activeBlockId;
+
   const [confirmDeleteBlockId, setConfirmDeleteBlockId] = useState<
     string | null
   >(null);
   const [undoSnapshot, setUndoSnapshot] = useState<DeletedBlockSnapshot | null>(
     null
   );
+  const [lightboxBlockId, setLightboxBlockId] = useState<string | null>(null);
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
 
   const editorWrapRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -283,6 +340,28 @@ export function EntryEditor({
     [date]
   );
 
+  const handleSlashCommand = useCallback(
+    ({
+      editor: ed,
+      range,
+      item,
+    }: {
+      editor: Editor;
+      range: { from: number; to: number };
+      item: SlashMenuItem;
+    }) => {
+      ed.chain().focus().deleteRange(range).run();
+      if (item.id === "photo") {
+        fileInputRef.current?.click();
+      } else if (item.id === "quote") {
+        ed.chain().focus().toggleBlockquote().run();
+      } else if (item.id === "paragraph") {
+        ed.chain().focus().setParagraph().run();
+      }
+    },
+    []
+  );
+
   const themeExtension = useMemo(
     () =>
       createEntitySuggestionExtension({
@@ -313,6 +392,14 @@ export function EntryEditor({
     [handleSelectSuggestion]
   );
 
+  const slashExtension = useMemo(
+    () =>
+      createSlashMenuExtension({
+        onSelectCommand: handleSlashCommand,
+      }),
+    [handleSlashCommand]
+  );
+
   const editor = useEditor({
     immediatelyRender: false,
     extensions: [
@@ -324,8 +411,10 @@ export function EntryEditor({
           "Nothing here yet. Whatever happens today, it'll be waiting here next year.",
       }),
       BlockIdExtension,
+      PhotoBlockExtension,
       themeExtension,
       personExtension,
+      slashExtension,
     ],
     content: initialDoc,
     onUpdate: ({ editor: ed }) => {
@@ -342,6 +431,132 @@ export function EntryEditor({
       }
     },
   });
+
+  // Wire PhotoBlockExtension storage callbacks
+  useEffect(() => {
+    if (!editor) return;
+    const storage = (editor.storage as { photoBlock?: PhotoBlockStorage })
+      .photoBlock;
+    if (!storage) return;
+    storage.getMediaForBlock = (blockId: string) =>
+      mediaByBlockIdRef.current[blockId];
+    storage.onOpenLightbox = (blockId: string) => setLightboxBlockId(blockId);
+    storage.onCommitCaption = () => {
+      scheduleAutosave(editor);
+    };
+  }, [editor, scheduleAutosave]);
+
+  const handleUploadPhotoFiles = useCallback(
+    async (files: File[]) => {
+      if (!editor || files.length === 0) return;
+
+      const sourceBlockId = activeBlockIdRef.current;
+      const inheritedEntities = sourceBlockId
+        ? tagsByBlockIdRef.current[sourceBlockId] ?? []
+        : [];
+
+      for (const rawFile of files) {
+        if (!rawFile.type.startsWith("image/")) continue;
+
+        const newBlockId = crypto.randomUUID();
+        const immediatePreview = URL.createObjectURL(rawFile);
+
+        setMediaByBlockId((prev) => ({
+          ...prev,
+          [newBlockId]: { previewUrl: immediatePreview, uploading: true },
+        }));
+
+        if (inheritedEntities.length > 0) {
+          setTagsByBlockId((prev) => ({
+            ...prev,
+            [newBlockId]: inheritedEntities,
+          }));
+        }
+
+        // Insert photo block + trailing paragraph if needed
+        editor
+          .chain()
+          .focus()
+          .insertContent([
+            {
+              type: "photoBlock",
+              attrs: { blockId: newBlockId, caption: "", alt: "" },
+            },
+            {
+              type: "paragraph",
+              attrs: { blockId: crypto.randomUUID() },
+            },
+          ])
+          .run();
+
+        try {
+          setSaveStatus("saving");
+          const prepared = await preparePhotoForUpload(rawFile);
+          URL.revokeObjectURL(immediatePreview);
+
+          setMediaByBlockId((prev) => ({
+            ...prev,
+            [newBlockId]: { previewUrl: prepared.previewUrl, uploading: true },
+          }));
+
+          const blocks = serializeDoc(editor, notesByBlockIdRef.current);
+          const posIndex = blocks.findIndex((b) => b.id === newBlockId);
+          const position = posIndex >= 0 ? posIndex : blocks.length;
+
+          const formData = new FormData();
+          formData.append("file", prepared.file);
+          formData.append("entryDate", date);
+          formData.append("blockId", newBlockId);
+          formData.append("position", String(position));
+          if (prepared.takenAt) formData.append("takenAt", prepared.takenAt);
+          formData.append("width", String(prepared.width));
+          formData.append("height", String(prepared.height));
+          if (inheritedEntities.length > 0) {
+            formData.append(
+              "inheritEntityIds",
+              JSON.stringify(inheritedEntities.map((e) => e.id))
+            );
+          }
+
+          const { media } = await uploadBlockPhotoAction(formData);
+
+          // Update TipTap node attributes with mediaId & dimensions
+          editor.state.doc.forEach((node, offset) => {
+            if (node.attrs.blockId === newBlockId) {
+              const tr = editor.state.tr.setNodeMarkup(offset, undefined, {
+                ...node.attrs,
+                mediaId: media.id,
+                width: media.width,
+                height: media.height,
+                takenAt: media.taken_at,
+              });
+              editor.view.dispatch(tr);
+            }
+          });
+
+          setMediaByBlockId((prev) => ({
+            ...prev,
+            [newBlockId]: {
+              media: {
+                ...media,
+                tags: inheritedEntities,
+              },
+              previewUrl: prepared.previewUrl,
+              uploading: false,
+            },
+          }));
+          setSaveStatus("saved");
+        } catch {
+          setMediaByBlockId((prev) => ({
+            ...prev,
+            [newBlockId]: { previewUrl: immediatePreview, uploading: false },
+          }));
+          setSaveStatus("error");
+        }
+      }
+    },
+    [date, editor]
+  );
 
   const measureBlocks = useCallback(() => {
     const container = editorWrapRef.current;
@@ -387,7 +602,11 @@ export function EntryEditor({
         synced?: boolean;
         blocks?: SerializedBlock[];
       };
-      if (parsed.synced === false && Array.isArray(parsed.blocks) && parsed.blocks.length > 0) {
+      if (
+        parsed.synced === false &&
+        Array.isArray(parsed.blocks) &&
+        parsed.blocks.length > 0
+      ) {
         editor.commands.setContent({
           type: "doc",
           content: parsed.blocks.map((b) => b.content.node),
@@ -399,13 +618,20 @@ export function EntryEditor({
     }
   }, [editor, draftKey, flushSave]);
 
-  // ⌘Enter / Ctrl+Enter inserts a new paragraph block
+  // ⌘Enter new block + ⌘Shift+P photo picker
   useEffect(() => {
     if (!editor) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
         e.preventDefault();
         editor.chain().focus().splitBlock().run();
+      } else if (
+        (e.metaKey || e.ctrlKey) &&
+        e.shiftKey &&
+        e.key.toLowerCase() === "p"
+      ) {
+        e.preventDefault();
+        fileInputRef.current?.click();
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -430,7 +656,6 @@ export function EntryEditor({
     }
   }, [editor]);
 
-  // Cleanup timers on unmount
   useEffect(() => {
     return () => {
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
@@ -518,7 +743,6 @@ export function EntryEditor({
       importance: null,
     };
 
-    // Remove node from TipTap document
     let foundFrom = -1;
     let foundTo = -1;
     editor.state.doc.forEach((node, offset) => {
@@ -532,7 +756,9 @@ export function EntryEditor({
       if (editor.state.doc.childCount === 1) {
         editor.commands.setContent({
           type: "doc",
-          content: [{ type: "paragraph", attrs: { blockId: crypto.randomUUID() } }],
+          content: [
+            { type: "paragraph", attrs: { blockId: crypto.randomUUID() } },
+          ],
         });
       } else {
         editor
@@ -610,20 +836,120 @@ export function EntryEditor({
     setSaveStatus("saved");
   };
 
+  // Build ordered list of entry photos for Lightbox navigation
+  const entryPhotos = useMemo(() => {
+    const items: MediaItem[] = [];
+    for (const layout of marginLayouts) {
+      const m = mediaByBlockId[layout.blockId]?.media;
+      if (m && m.signedUrl) {
+        items.push({
+          ...m,
+          tags: tagsByBlockId[layout.blockId] ?? m.tags ?? [],
+        });
+      }
+    }
+    return items;
+  }, [marginLayouts, mediaByBlockId, tagsByBlockId]);
+
+  const lightboxIndex = useMemo(() => {
+    if (!lightboxBlockId) return null;
+    const idx = entryPhotos.findIndex((p) => p.block_id === lightboxBlockId);
+    return idx >= 0 ? idx : null;
+  }, [entryPhotos, lightboxBlockId]);
+
   return (
-    <div className="relative">
+    <div
+      className="relative"
+      onDragOver={(e) => {
+        if (e.dataTransfer?.types.includes("Files")) {
+          e.preventDefault();
+          setIsDraggingFile(true);
+        }
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget === e.target) {
+          setIsDraggingFile(false);
+        }
+      }}
+      onDrop={(e) => {
+        const files = Array.from(e.dataTransfer?.files ?? []).filter((f) =>
+          f.type.startsWith("image/")
+        );
+        if (files.length > 0) {
+          e.preventDefault();
+          setIsDraggingFile(false);
+          void handleUploadPhotoFiles(files);
+        } else {
+          setIsDraggingFile(false);
+        }
+      }}
+      onPaste={(e) => {
+        const files = Array.from(e.clipboardData?.files ?? []).filter((f) =>
+          f.type.startsWith("image/")
+        );
+        if (files.length > 0) {
+          e.preventDefault();
+          void handleUploadPhotoFiles(files);
+        }
+      }}
+    >
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/*"
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          const files = Array.from(e.target.files ?? []);
+          if (files.length > 0) {
+            void handleUploadPhotoFiles(files);
+          }
+          e.target.value = "";
+        }}
+      />
+
+      {isDraggingFile ? (
+        <div
+          className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center"
+          style={{
+            backgroundColor: "var(--accent-soft)",
+            opacity: 0.75,
+            borderRadius: "var(--radius)",
+            border: "2px dashed var(--accent)",
+          }}
+        >
+          <span className="font-handwritten text-[30px]" style={{ color: "var(--ink)" }}>
+            Drop to tape photograph onto this page
+          </span>
+        </div>
+      ) : null}
+
       <div className="flex items-start gap-10">
         {/* Writing column: 640px */}
-        <div
-          ref={editorWrapRef}
-          className="journal-editor w-[640px] shrink-0"
-        >
+        <div ref={editorWrapRef} className="journal-editor w-[640px] shrink-0">
           <EditorContent editor={editor} />
-          <p className="mt-6 text-[13px]" style={{ color: "var(--muted)" }}>
-            Type <span className="font-handwritten text-[16px]">#theme</span> or{" "}
-            <span className="font-handwritten text-[16px]">@person</span> anywhere
-            in a paragraph to tag it in the margin.
-          </p>
+
+          <div
+            className="mt-6 flex flex-wrap items-center justify-between gap-4 text-[13px]"
+            style={{ color: "var(--muted)" }}
+          >
+            <span>
+              Type <span className="font-handwritten text-[16px]">#theme</span>,{" "}
+              <span className="font-handwritten text-[16px]">@person</span>, or{" "}
+              <span className="font-handwritten text-[16px]">/</span> for
+              blocks.
+            </span>
+
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex cursor-pointer items-center gap-1.5 text-[13px] transition-opacity hover:opacity-80"
+              style={{ color: "var(--accent)" }}
+            >
+              <ImagePlus className="h-3.5 w-3.5" />
+              <span>Tape a photo (⌘⇧P)</span>
+            </button>
+          </div>
         </div>
 
         {/* Margin column: 220px */}
@@ -658,6 +984,16 @@ export function EntryEditor({
         message="Page torn out."
         onUndo={() => void handleUndoDelete()}
         onDismiss={() => setUndoSnapshot(null)}
+      />
+
+      <Lightbox
+        items={entryPhotos}
+        activeIndex={lightboxIndex}
+        onChangeIndex={(nextIdx) => {
+          const next = entryPhotos[nextIdx];
+          if (next?.block_id) setLightboxBlockId(next.block_id);
+        }}
+        onClose={() => setLightboxBlockId(null)}
       />
     </div>
   );

@@ -3,11 +3,14 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
+import { searchJournal } from "@/lib/queries";
 import type {
   BlockContent,
   BlockRelation,
   Entity,
   EntityType,
+  MediaItem,
+  SearchResults,
   Sentiment,
 } from "@/lib/types";
 import { isValidDateString, slugify } from "@/lib/utils";
@@ -174,7 +177,10 @@ export async function saveEntryBlocks(input: {
   }
 
   const hasContent = input.blocks.some(
-    (b) => b.content.text.trim().length > 0 || Boolean(b.content.note?.trim())
+    (b) =>
+      b.content.type === "photoBlock" ||
+      b.content.text.trim().length > 0 ||
+      Boolean(b.content.note?.trim())
   );
 
   const { data: existingEntry } = await supabase
@@ -238,6 +244,7 @@ export async function saveEntryBlocks(input: {
 
   revalidatePath(`/journal/${input.date}`);
   revalidatePath("/journal");
+  revalidatePath("/themes");
 
   return { entryId, savedAt: new Date().toISOString() };
 }
@@ -286,7 +293,12 @@ export async function createOrGetEntity(input: {
     throw new Error(insertError?.message ?? "Could not create entity.");
   }
 
+  revalidatePath("/themes");
   return created;
+}
+
+export async function createThemeAction(name: string): Promise<Entity> {
+  return createOrGetEntity({ type: "theme", name });
 }
 
 export async function attachEntityToBlock(input: {
@@ -301,7 +313,6 @@ export async function attachEntityToBlock(input: {
   const { supabase, user } = await requireUser();
   const entryId = await ensureEntryId(supabase, user.id, input.entryDate);
 
-  // Ensure block row exists before linking block_entities (prevents race with 800ms autosave)
   const { error: blockErr } = await supabase.from("blocks").upsert(
     {
       id: input.blockId,
@@ -334,6 +345,7 @@ export async function attachEntityToBlock(input: {
 
   revalidatePath(`/journal/${input.entryDate}`);
   revalidatePath("/journal");
+  revalidatePath("/themes");
 }
 
 export async function detachEntityFromBlock(input: {
@@ -356,6 +368,7 @@ export async function detachEntityFromBlock(input: {
 
   revalidatePath(`/journal/${input.entryDate}`);
   revalidatePath("/journal");
+  revalidatePath("/themes");
 }
 
 export async function updateBlockNoteAction(input: {
@@ -403,6 +416,7 @@ export async function deleteBlockAction(input: {
 
   revalidatePath(`/journal/${input.entryDate}`);
   revalidatePath("/journal");
+  revalidatePath("/themes");
 }
 
 export async function restoreBlockAction(input: {
@@ -454,4 +468,208 @@ export async function restoreBlockAction(input: {
 
   revalidatePath(`/journal/${input.entryDate}`);
   revalidatePath("/journal");
+  revalidatePath("/themes");
+}
+
+export async function uploadBlockPhotoAction(
+  formData: FormData
+): Promise<{ media: MediaItem }> {
+  const { supabase, user } = await requireUser();
+
+  const file = formData.get("file");
+  const entryDate = String(formData.get("entryDate") ?? "");
+  const blockId = String(formData.get("blockId") ?? "");
+  const position = Number(formData.get("position") ?? 0);
+  const takenAtRaw = formData.get("takenAt");
+  const takenAt =
+    typeof takenAtRaw === "string" && takenAtRaw.trim() ? takenAtRaw.trim() : null;
+  const widthRaw = Number(formData.get("width"));
+  const heightRaw = Number(formData.get("height"));
+  const width = Number.isFinite(widthRaw) && widthRaw > 0 ? Math.round(widthRaw) : null;
+  const height = Number.isFinite(heightRaw) && heightRaw > 0 ? Math.round(heightRaw) : null;
+  const caption = String(formData.get("caption") ?? "").trim();
+  const alt = String(formData.get("alt") ?? "").trim();
+  const inheritRaw = formData.get("inheritEntityIds");
+
+  if (!(file instanceof File)) {
+    throw new Error("Please select an image file.");
+  }
+  if (!isValidDateString(entryDate) || !blockId) {
+    throw new Error("Invalid entry date or block ID.");
+  }
+
+  const entryId = await ensureEntryId(supabase, user.id, entryDate);
+  const mediaId = crypto.randomUUID();
+  const ext = (file.name.split(".").pop() ?? "jpg").replace(/[^a-zA-Z0-9]/g, "") || "jpg";
+  const storagePath = `${user.id}/${blockId}/${mediaId}.${ext}`;
+
+  const bytes = await file.arrayBuffer();
+  const { error: uploadErr } = await supabase.storage
+    .from("journal-media")
+    .upload(storagePath, bytes, {
+      contentType: file.type || "image/jpeg",
+      upsert: true,
+    });
+
+  if (uploadErr) {
+    throw new Error(uploadErr.message);
+  }
+
+  const blockContent: BlockContent = {
+    type: "photoBlock",
+    text: caption || alt || "",
+    caption: caption || undefined,
+    alt: alt || undefined,
+    node: {
+      type: "photoBlock",
+      attrs: {
+        blockId,
+        mediaId,
+        caption,
+        alt,
+        width,
+        height,
+        takenAt,
+      },
+    },
+  };
+
+  const { error: blockErr } = await supabase.from("blocks").upsert(
+    {
+      id: blockId,
+      user_id: user.id,
+      entry_id: entryId,
+      position,
+      content: blockContent,
+    },
+    { onConflict: "id" }
+  );
+
+  if (blockErr) {
+    throw new Error(blockErr.message);
+  }
+
+  if (typeof inheritRaw === "string" && inheritRaw) {
+    try {
+      const entityIds = JSON.parse(inheritRaw) as string[];
+      if (Array.isArray(entityIds) && entityIds.length > 0) {
+        const rows = entityIds.map((entityId) => ({
+          block_id: blockId,
+          entity_id: entityId,
+          user_id: user.id,
+        }));
+        await supabase
+          .from("block_entities")
+          .upsert(rows, { onConflict: "block_id,entity_id" });
+      }
+    } catch {
+      // Ignore invalid inherited list
+    }
+  }
+
+  const { data: mediaRow, error: mediaErr } = await supabase
+    .from("media")
+    .insert({
+      id: mediaId,
+      user_id: user.id,
+      block_id: blockId,
+      type: "photo",
+      storage_path: storagePath,
+      taken_at: takenAt,
+      width,
+      height,
+    })
+    .select("*")
+    .single<MediaItem>();
+
+  if (mediaErr || !mediaRow) {
+    throw new Error(mediaErr?.message ?? "Could not save media metadata.");
+  }
+
+  const { data: signedData } = await supabase.storage
+    .from("journal-media")
+    .createSignedUrl(storagePath, 60 * 60);
+
+  revalidatePath(`/journal/${entryDate}`);
+  revalidatePath("/journal");
+  revalidatePath("/themes");
+
+  return {
+    media: {
+      ...mediaRow,
+      signedUrl: signedData?.signedUrl,
+      caption: caption || null,
+      alt: alt || null,
+      entryDate,
+    },
+  };
+}
+
+export async function searchJournalAction(
+  query: string
+): Promise<SearchResults> {
+  await requireUser();
+  return searchJournal(query);
+}
+
+export async function bulkImportEntriesAction(
+  drafts: Array<{ date: string; text: string }>
+): Promise<{ importedCount: number }> {
+  const { supabase, user } = await requireUser();
+  let importedCount = 0;
+
+  for (const draft of drafts) {
+    const cleanText = draft.text.trim();
+    if (!isValidDateString(draft.date) || !cleanText) continue;
+
+    const entryId = await ensureEntryId(supabase, user.id, draft.date);
+
+    const { data: existingBlocks } = await supabase
+      .from("blocks")
+      .select("position")
+      .eq("entry_id", entryId)
+      .eq("user_id", user.id)
+      .order("position", { ascending: false })
+      .limit(1);
+
+    let nextPos =
+      existingBlocks && existingBlocks[0]
+        ? Number(existingBlocks[0].position) + 1
+        : 0;
+
+    const paragraphs = cleanText
+      .split(/\n+/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+
+    const rows = paragraphs.map((line) => {
+      const blockId = crypto.randomUUID();
+      const content: BlockContent = {
+        type: "paragraph",
+        text: line,
+        node: {
+          type: "paragraph",
+          attrs: { blockId },
+          content: [{ type: "text", text: line }],
+        },
+      };
+      return {
+        id: blockId,
+        user_id: user.id,
+        entry_id: entryId,
+        position: nextPos++,
+        content,
+      };
+    });
+
+    if (rows.length > 0) {
+      const { error } = await supabase.from("blocks").insert(rows);
+      if (error) throw new Error(error.message);
+      importedCount += 1;
+    }
+  }
+
+  revalidatePath("/journal");
+  revalidatePath("/themes");
+  return { importedCount };
 }
