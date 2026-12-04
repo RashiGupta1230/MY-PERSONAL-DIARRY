@@ -1,8 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { getEntityById, getEntityPhotos } from "@/lib/queries";
-import { PageHeader } from "@/components/PageHeader";
-import { PhotoGrid } from "@/components/PhotoGrid";
+import { getPersonDetail } from "@/lib/queries";
+import { PersonProfileClient } from "@/components/PersonProfileClient";
 
 export default async function PersonDetailPage({
   params,
@@ -10,18 +9,15 @@ export default async function PersonDetailPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  const [person, photos] = await Promise.all([
-    getEntityById(id),
-    getEntityPhotos(id),
-  ]);
+  const detail = await getPersonDetail(id);
 
-  if (!person || person.type !== "person") {
+  if (!detail) {
     notFound();
   }
 
   return (
     <div>
-      <div className="mb-2">
+      <div className="mb-4">
         <Link
           href="/people"
           className="text-[14px] no-underline hover:underline"
@@ -31,15 +27,7 @@ export default async function PersonDetailPage({
         </Link>
       </div>
 
-      <PageHeader
-        title={person.name}
-        subtitle="Photographs shared under this name. Stats and relationship timeline arrive in Phase 3."
-      />
-
-      <PhotoGrid
-        items={photos}
-        emptyLine={`You haven't taped any photos under @${person.name} yet.`}
-      />
+      <PersonProfileClient detail={detail} />
     </div>
   );
 }

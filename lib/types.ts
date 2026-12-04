@@ -120,3 +120,77 @@ export interface SearchResults {
   blocks: SearchBlockResult[];
   entities: Entity[];
 }
+
+export interface PersonStatusMarker {
+  label: string;
+  date: string;
+}
+
+export interface PersonMeta {
+  how_we_met?: string;
+  birthday?: string;
+  pinned_note?: string;
+  avatar_path?: string;
+  status_markers?: PersonStatusMarker[];
+}
+
+export interface BookMeta {
+  author?: string;
+  open_library_key?: string;
+  cover_url?: string;
+  read_date?: string;
+}
+
+export interface PersonSummary {
+  entity: Entity;
+  meta: PersonMeta;
+  avatarUrl: string | null;
+  momentCount: number;
+  currentStatus: string | null;
+}
+
+export interface PersonDetail {
+  entity: Entity;
+  meta: PersonMeta;
+  avatarUrl: string | null;
+  firstMentioned: string | null;
+  stats: {
+    moments: number;
+    good: number;
+    neutral: number;
+    hard: number;
+    conflict: number;
+    important: number;
+  };
+  monthlyCounts: Array<{ month: string; count: number }>;
+  moments: ThemeMoment[];
+  photos: MediaItem[];
+}
+
+export type BookChainStage = 1 | 2 | 3 | 4;
+
+export interface BookMoment extends ThemeMoment {
+  relation: BlockRelation | null;
+  stage: BookChainStage;
+  isQuote: boolean;
+}
+
+export interface BookSummary {
+  entity: Entity;
+  meta: BookMeta;
+  momentCount: number;
+}
+
+export interface BookDetail {
+  entity: Entity;
+  meta: BookMeta;
+  moments: BookMoment[];
+}
+
+export interface OpenLibraryCandidate {
+  title: string;
+  author: string;
+  openLibraryKey: string;
+  coverUrl: string | null;
+  firstPublishYear: number | null;
+}

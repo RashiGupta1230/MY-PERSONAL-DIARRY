@@ -1,11 +1,17 @@
-import PhasePlaceholder from "@/components/PhasePlaceholder";
+import { listBookSummaries } from "@/lib/queries";
+import { PageHeader } from "@/components/PageHeader";
+import { Bookshelf } from "@/components/Bookshelf";
 
-export default function BooksIndexPage() {
+export default async function BooksIndexPage() {
+  const books = await listBookSummaries();
+
   return (
-    <PhasePlaceholder
-      title="Books"
-      subtitle="Your shelf of ideas and influence."
-      message="The wooden bookshelf and book influence chains arrive in Phase 3."
-    />
+    <div>
+      <PageHeader
+        title="Books"
+        subtitle="The shelf of books that shaped how you think and act."
+      />
+      <Bookshelf books={books} />
+    </div>
   );
 }

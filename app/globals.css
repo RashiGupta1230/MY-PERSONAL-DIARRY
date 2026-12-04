@@ -16,6 +16,13 @@
   --night-ink: #ECE8F5;
   --tag-bg: #EFE6CF;         /* paper tag */
   --tag-person-bg: #E2EAD9;  /* subtle sage paper tag for people */
+  --tag-book-bg: #DCE3EE;    /* subtle slate paper tag for books */
+  --mood-good-bg: #E1EBDD;
+  --mood-hard-bg: #EAE1D3;
+  --mood-conflict-bg: #F0DCD8;
+  --shelf-wood: #B98F68;
+  --shelf-wood-dark: #8E6743;
+  --shelf-lip: #D1AB84;
   --rule: rgba(42, 38, 34, 0.12);
   --danger: #A64B42;
 }
@@ -31,6 +38,13 @@
     --accent-soft: #2B3050;
     --tag-bg: #332D24;
     --tag-person-bg: #293326;
+    --tag-book-bg: #262E3C;
+    --mood-good-bg: #293426;
+    --mood-hard-bg: #322B22;
+    --mood-conflict-bg: #3B2624;
+    --shelf-wood: #7D5B3E;
+    --shelf-wood-dark: #5A3F28;
+    --shelf-lip: #967151;
     --rule: rgba(237, 230, 218, 0.12);
     --shadow: 0 1px 2px rgba(0, 0, 0, 0.22), 0 8px 22px rgba(0, 0, 0, 0.3);
     --shadow-hover: 0 4px 10px rgba(0, 0, 0, 0.28), 0 14px 30px rgba(0, 0, 0, 0.36);
@@ -48,6 +62,13 @@
   --accent-soft: #2B3050;
   --tag-bg: #332D24;
   --tag-person-bg: #293326;
+  --tag-book-bg: #262E3C;
+  --mood-good-bg: #293426;
+  --mood-hard-bg: #322B22;
+  --mood-conflict-bg: #3B2624;
+  --shelf-wood: #7D5B3E;
+  --shelf-wood-dark: #5A3F28;
+  --shelf-lip: #967151;
   --rule: rgba(237, 230, 218, 0.12);
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.22), 0 8px 22px rgba(0, 0, 0, 0.3);
   --shadow-hover: 0 4px 10px rgba(0, 0, 0, 0.28), 0 14px 30px rgba(0, 0, 0, 0.36);

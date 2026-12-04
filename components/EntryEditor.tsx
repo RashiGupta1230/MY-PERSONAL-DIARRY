@@ -6,7 +6,9 @@ import StarterKit from "@tiptap/starter-kit";
 import Placeholder from "@tiptap/extension-placeholder";
 import { ImagePlus } from "lucide-react";
 import type {
+  BookChainStage,
   BlockContent,
+  BlockRelation,
   BlockWithTags,
   Entity,
   EntityType,
@@ -21,7 +23,9 @@ import {
   detachEntityFromBlock,
   restoreBlockAction,
   saveEntryBlocks,
+  updateBlockEntityLinkAction,
   updateBlockNoteAction,
+  updateBlockSentimentAction,
   uploadBlockPhotoAction,
 } from "@/lib/actions";
 import { preparePhotoForUpload } from "@/lib/photoClient";
@@ -221,6 +225,44 @@ export function EntryEditor({
   const [saveStatus, setSaveStatus] = useState<SaveStatus>(
     initialBlocks.length > 0 ? "saved" : "idle"
   );
+  const [sentimentsByBlockId, setSentimentsByBlockId] = useState<
+    Record<string, Sentiment | null>
+  >(() => {
+    const map: Record<string, Sentiment | null> = {};
+    for (const b of initialBlocks) {
+      if (b.sentiment) map[b.id] = b.sentiment;
+    }
+    return map;
+  });
+  const [linkMetaByKey, setLinkMetaByKey] = useState<
+    Record<
+      string,
+      { relation: BlockRelation | null; stage: BookChainStage | null }
+    >
+  >(() => {
+    const map: Record<
+      string,
+      { relation: BlockRelation | null; stage: BookChainStage | null }
+    > = {};
+    for (const b of initialBlocks) {
+      for (const t of b.tags) {
+        if (t.relation || t.value) {
+          const validStage =
+            t.value === 1 || t.value === 2 || t.value === 3 || t.value === 4
+              ? (t.value as BookChainStage)
+              : null;
+          map[`${b.id}:${t.entity.id}`] = {
+            relation: t.relation,
+            stage: validStage,
+          };
+        }
+      }
+    }
+    return map;
+  });
+  const [requestedBookTagBlockId, setRequestedBookTagBlockId] = useState<
+    string | null
+  >(null);
   const [marginLayouts, setMarginLayouts] = useState<MarginBlockLayout[]>([]);
   const [activeBlockId, setActiveBlockId] = useState<string | null>(null);
   const activeBlockIdRef = useRef<string | null>(null);
@@ -355,6 +397,10 @@ export function EntryEditor({
         fileInputRef.current?.click();
       } else if (item.id === "quote") {
         ed.chain().focus().toggleBlockquote().run();
+      } else if (item.id === "book") {
+        if (activeBlockIdRef.current) {
+          setRequestedBookTagBlockId(activeBlockIdRef.current);
+        }
       } else if (item.id === "paragraph") {
         ed.chain().focus().setParagraph().run();
       }
@@ -730,6 +776,50 @@ export function EntryEditor({
     }
   };
 
+  const handleUpdateSentiment = async (
+    blockId: string,
+    sentiment: Sentiment | null
+  ) => {
+    if (!editor) return;
+    setSentimentsByBlockId((prev) => ({ ...prev, [blockId]: sentiment }));
+    metadataByBlockIdRef.current[blockId] = {
+      sentiment,
+      importance: metadataByBlockIdRef.current[blockId]?.importance ?? null,
+    };
+    const blocks = serializeDoc(editor, notesByBlockIdRef.current);
+    const target = blocks.find((b) => b.id === blockId);
+    setSaveStatus("saving");
+    await updateBlockSentimentAction({
+      entryDate: date,
+      blockId,
+      sentiment,
+      position: target?.position,
+      content: target?.content,
+    });
+    setSaveStatus("saved");
+  };
+
+  const handleUpdateBookLink = async (
+    blockId: string,
+    entityId: string,
+    relation: BlockRelation | null,
+    stage: BookChainStage | null
+  ) => {
+    setLinkMetaByKey((prev) => ({
+      ...prev,
+      [`${blockId}:${entityId}`]: { relation, stage },
+    }));
+    setSaveStatus("saving");
+    await updateBlockEntityLinkAction({
+      blockId,
+      entityId,
+      relation,
+      stage,
+      entryDate: date,
+    });
+    setSaveStatus("saved");
+  };
+
   const handleConfirmDelete = async () => {
     if (!editor || !confirmDeleteBlockId) return;
     const blockId = confirmDeleteBlockId;
@@ -957,10 +1047,18 @@ export function EntryEditor({
           <MarginColumn
             blocks={marginLayouts}
             tagsByBlockId={tagsByBlockId}
+            sentimentsByBlockId={sentimentsByBlockId}
+            linkMetaByKey={linkMetaByKey}
             allEntities={entities}
             activeBlockId={activeBlockId}
+            requestedBookTagBlockId={requestedBookTagBlockId}
+            onClearRequestedBookTag={() => setRequestedBookTagBlockId(null)}
             onRemoveTag={(bId, eId) => void handleRemoveTag(bId, eId)}
             onQuickAddTag={(bId, t, n) => void handleQuickAddTag(bId, t, n)}
+            onUpdateSentiment={(bId, s) => void handleUpdateSentiment(bId, s)}
+            onUpdateBookLink={(bId, eId, r, st) =>
+              void handleUpdateBookLink(bId, eId, r, st)
+            }
             onSaveNote={(bId, note) => void handleSaveNote(bId, note)}
             onRequestDeleteBlock={(bId) => setConfirmDeleteBlockId(bId)}
           />

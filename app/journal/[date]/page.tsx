@@ -23,7 +23,7 @@ export default async function JournalEntryPage({
 
   const [{ blocks }, entities, entryDatesInMonth] = await Promise.all([
     getEntryWithBlocks(date),
-    listEntities(["theme", "person", "trait", "goal"]),
+    listEntities(["theme", "person", "book", "trait", "goal"]),
     listEntryDatesInMonth(yearNum, monthNum),
   ]);
 

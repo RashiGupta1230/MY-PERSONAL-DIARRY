@@ -5,11 +5,16 @@ import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { searchJournal } from "@/lib/queries";
 import type {
+  BookChainStage,
   BlockContent,
   BlockRelation,
+  BookMeta,
   Entity,
   EntityType,
   MediaItem,
+  OpenLibraryCandidate,
+  PersonMeta,
+  PersonStatusMarker,
   SearchResults,
   Sentiment,
 } from "@/lib/types";
@@ -672,4 +677,347 @@ export async function bulkImportEntriesAction(
   revalidatePath("/journal");
   revalidatePath("/themes");
   return { importedCount };
+}
+
+export async function updateBlockSentimentAction(input: {
+  entryDate: string;
+  blockId: string;
+  sentiment: Sentiment | null;
+  position?: number;
+  content?: BlockContent;
+}): Promise<void> {
+  const { supabase, user } = await requireUser();
+
+  if (input.content !== undefined && input.position !== undefined) {
+    const entryId = await ensureEntryId(supabase, user.id, input.entryDate);
+    const { error } = await supabase.from("blocks").upsert(
+      {
+        id: input.blockId,
+        user_id: user.id,
+        entry_id: entryId,
+        position: input.position,
+        content: input.content,
+        sentiment: input.sentiment,
+      },
+      { onConflict: "id" }
+    );
+    if (error) throw new Error(error.message);
+  } else {
+    const { error } = await supabase
+      .from("blocks")
+      .update({ sentiment: input.sentiment })
+      .eq("id", input.blockId)
+      .eq("user_id", user.id);
+    if (error) throw new Error(error.message);
+  }
+
+  revalidatePath(`/journal/${input.entryDate}`);
+  revalidatePath("/people");
+  revalidatePath("/themes");
+  revalidatePath("/books");
+}
+
+export async function uploadPersonAvatarAction(
+  formData: FormData
+): Promise<{ avatarUrl: string; avatarPath: string }> {
+  const { supabase, user } = await requireUser();
+  const file = formData.get("file");
+  const entityId = String(formData.get("entityId") ?? "");
+
+  if (!(file instanceof File) || !entityId) {
+    throw new Error("Please select an image file.");
+  }
+
+  const { data: entity, error: entErr } = await supabase
+    .from("entities")
+    .select("*")
+    .eq("id", entityId)
+    .eq("user_id", user.id)
+    .eq("type", "person")
+    .single<Entity>();
+
+  if (entErr || !entity) {
+    throw new Error("Person not found.");
+  }
+
+  const ext =
+    (file.name.split(".").pop() ?? "jpg").replace(/[^a-zA-Z0-9]/g, "") || "jpg";
+  const storagePath = `${user.id}/avatars/${entityId}/${crypto.randomUUID()}.${ext}`;
+  const bytes = await file.arrayBuffer();
+
+  const { error: uploadErr } = await supabase.storage
+    .from("journal-media")
+    .upload(storagePath, bytes, {
+      contentType: file.type || "image/jpeg",
+      upsert: true,
+    });
+
+  if (uploadErr) {
+    throw new Error(uploadErr.message);
+  }
+
+  const nextMeta: PersonMeta = {
+    ...((entity.meta ?? {}) as PersonMeta),
+    avatar_path: storagePath,
+  };
+
+  const { error: updateErr } = await supabase
+    .from("entities")
+    .update({ meta: nextMeta })
+    .eq("id", entityId)
+    .eq("user_id", user.id);
+
+  if (updateErr) throw new Error(updateErr.message);
+
+  const { data: signedData } = await supabase.storage
+    .from("journal-media")
+    .createSignedUrl(storagePath, 60 * 60);
+
+  revalidatePath("/people");
+  revalidatePath(`/people/${entityId}`);
+
+  return {
+    avatarUrl: signedData?.signedUrl ?? "",
+    avatarPath: storagePath,
+  };
+}
+
+export async function updatePersonMetaAction(input: {
+  entityId: string;
+  how_we_met?: string;
+  birthday?: string;
+  pinned_note?: string;
+}): Promise<void> {
+  const { supabase, user } = await requireUser();
+
+  const { data: entity, error: entErr } = await supabase
+    .from("entities")
+    .select("meta")
+    .eq("id", input.entityId)
+    .eq("user_id", user.id)
+    .eq("type", "person")
+    .single<{ meta: Record<string, unknown> }>();
+
+  if (entErr || !entity) {
+    throw new Error("Person not found.");
+  }
+
+  const nextMeta: PersonMeta = {
+    ...((entity.meta ?? {}) as PersonMeta),
+    how_we_met: input.how_we_met?.trim() ?? "",
+    birthday: input.birthday?.trim() ?? "",
+    pinned_note: input.pinned_note?.trim() ?? "",
+  };
+
+  const { error } = await supabase
+    .from("entities")
+    .update({ meta: nextMeta })
+    .eq("id", input.entityId)
+    .eq("user_id", user.id);
+
+  if (error) throw new Error(error.message);
+
+  revalidatePath("/people");
+  revalidatePath(`/people/${input.entityId}`);
+}
+
+export async function updatePersonStatusMarkersAction(input: {
+  entityId: string;
+  status_markers: PersonStatusMarker[];
+}): Promise<void> {
+  const { supabase, user } = await requireUser();
+
+  const { data: entity, error: entErr } = await supabase
+    .from("entities")
+    .select("meta")
+    .eq("id", input.entityId)
+    .eq("user_id", user.id)
+    .eq("type", "person")
+    .single<{ meta: Record<string, unknown> }>();
+
+  if (entErr || !entity) {
+    throw new Error("Person not found.");
+  }
+
+  const cleanMarkers = input.status_markers
+    .filter((m) => m.label.trim().length > 0 && m.date.trim().length > 0)
+    .map((m) => ({ label: m.label.trim(), date: m.date.trim() }))
+    .sort((a, b) => a.date.localeCompare(b.date));
+
+  const nextMeta: PersonMeta = {
+    ...((entity.meta ?? {}) as PersonMeta),
+    status_markers: cleanMarkers,
+  };
+
+  const { error } = await supabase
+    .from("entities")
+    .update({ meta: nextMeta })
+    .eq("id", input.entityId)
+    .eq("user_id", user.id);
+
+  if (error) throw new Error(error.message);
+
+  revalidatePath("/people");
+  revalidatePath(`/people/${input.entityId}`);
+}
+
+export async function searchOpenLibraryAction(
+  query: string
+): Promise<OpenLibraryCandidate[]> {
+  await requireUser();
+  const q = query.trim();
+  if (!q) return [];
+
+  try {
+    const url = `https://openlibrary.org/search.json?q=${encodeURIComponent(
+      q
+    )}&limit=6&fields=key,title,author_name,cover_i,first_publish_year`;
+    const res = await fetch(url, { cache: "no-store" });
+    if (!res.ok) return [];
+    const json = (await res.json()) as {
+      docs?: Array<{
+        key?: string;
+        title?: string;
+        author_name?: string[];
+        cover_i?: number;
+        first_publish_year?: number;
+      }>;
+    };
+
+    return (json.docs ?? [])
+      .filter((d) => Boolean(d.title))
+      .map((d) => ({
+        title: d.title ?? "",
+        author: d.author_name?.[0] ?? "",
+        openLibraryKey: d.key ?? "",
+        coverUrl: d.cover_i
+          ? `https://covers.openlibrary.org/b/id/${d.cover_i}-L.jpg`
+          : null,
+        firstPublishYear: d.first_publish_year ?? null,
+      }));
+  } catch {
+    return [];
+  }
+}
+
+export async function createOrUpdateBookAction(input: {
+  entityId?: string;
+  title: string;
+  author?: string;
+  open_library_key?: string | null;
+  cover_url?: string | null;
+  read_date?: string;
+}): Promise<Entity> {
+  const { supabase, user } = await requireUser();
+  const cleanTitle = input.title.trim();
+  if (!cleanTitle) throw new Error("Book title cannot be empty.");
+
+  if (input.entityId) {
+    const { data: existing, error: fetchErr } = await supabase
+      .from("entities")
+      .select("*")
+      .eq("id", input.entityId)
+      .eq("user_id", user.id)
+      .eq("type", "book")
+      .single<Entity>();
+
+    if (fetchErr || !existing) throw new Error("Book not found.");
+
+    const nextMeta: BookMeta = {
+      ...((existing.meta ?? {}) as BookMeta),
+      author: input.author?.trim() ?? ((existing.meta ?? {}) as BookMeta).author,
+      open_library_key:
+        input.open_library_key !== undefined
+          ? input.open_library_key ?? undefined
+          : ((existing.meta ?? {}) as BookMeta).open_library_key,
+      cover_url:
+        input.cover_url !== undefined
+          ? input.cover_url ?? undefined
+          : ((existing.meta ?? {}) as BookMeta).cover_url,
+      read_date:
+        input.read_date !== undefined
+          ? input.read_date.trim() || undefined
+          : ((existing.meta ?? {}) as BookMeta).read_date,
+    };
+
+    const { data: updated, error: updErr } = await supabase
+      .from("entities")
+      .update({ name: cleanTitle, meta: nextMeta })
+      .eq("id", existing.id)
+      .eq("user_id", user.id)
+      .select("*")
+      .single<Entity>();
+
+    if (updErr || !updated) {
+      throw new Error(updErr?.message ?? "Could not update book.");
+    }
+
+    revalidatePath("/books");
+    revalidatePath(`/books/${existing.id}`);
+    return updated;
+  }
+
+  const slug = slugify(cleanTitle);
+  const { data: existingBySlug } = await supabase
+    .from("entities")
+    .select("*")
+    .eq("user_id", user.id)
+    .eq("type", "book")
+    .eq("slug", slug)
+    .maybeSingle<Entity>();
+
+  if (existingBySlug) {
+    return existingBySlug;
+  }
+
+  const meta: BookMeta = {
+    ...(input.author?.trim() ? { author: input.author.trim() } : {}),
+    ...(input.open_library_key ? { open_library_key: input.open_library_key } : {}),
+    ...(input.cover_url ? { cover_url: input.cover_url } : {}),
+    ...(input.read_date?.trim() ? { read_date: input.read_date.trim() } : {}),
+  };
+
+  const { data: created, error: insErr } = await supabase
+    .from("entities")
+    .insert({
+      user_id: user.id,
+      type: "book",
+      name: cleanTitle,
+      slug,
+      meta,
+    })
+    .select("*")
+    .single<Entity>();
+
+  if (insErr || !created) {
+    throw new Error(insErr?.message ?? "Could not create book.");
+  }
+
+  revalidatePath("/books");
+  return created;
+}
+
+export async function updateBlockEntityLinkAction(input: {
+  blockId: string;
+  entityId: string;
+  relation: BlockRelation | null;
+  stage: BookChainStage | null;
+  entryDate: string;
+}): Promise<void> {
+  const { supabase, user } = await requireUser();
+
+  const { error } = await supabase
+    .from("block_entities")
+    .update({
+      relation: input.relation,
+      value: input.stage,
+    })
+    .eq("block_id", input.blockId)
+    .eq("entity_id", input.entityId)
+    .eq("user_id", user.id);
+
+  if (error) throw new Error(error.message);
+
+  revalidatePath(`/books/${input.entityId}`);
+  revalidatePath(`/journal/${input.entryDate}`);
 }

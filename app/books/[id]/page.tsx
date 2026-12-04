@@ -1,11 +1,32 @@
-import PhasePlaceholder from "@/components/PhasePlaceholder";
+import Link from "next/link";
+import { notFound } from "next/navigation";
+import { getBookDetail } from "@/lib/queries";
+import { BookDetailClient } from "@/components/BookDetailClient";
 
-export default function BookDetailPage() {
+export default async function BookDetailPage({
+  params,
+}: {
+  params: Promise<{ id: string }>;
+}) {
+  const { id } = await params;
+  const detail = await getBookDetail(id);
+
+  if (!detail) {
+    notFound();
+  }
+
   return (
-    <PhasePlaceholder
-      title="Book"
-      subtitle="Influence chain and notes."
-      message="Book detail pages open in Phase 3."
-    />
+    <div>
+      <div className="mb-4">
+        <Link
+          href="/books"
+          className="text-[14px] no-underline hover:underline"
+          style={{ color: "var(--muted)" }}
+        >
+          ← Back to bookshelf
+        </Link>
+      </div>
+      <BookDetailClient detail={detail} />
+    </div>
   );
 }

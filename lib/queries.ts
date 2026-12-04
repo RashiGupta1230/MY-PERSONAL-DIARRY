@@ -1,14 +1,23 @@
 import { createClient } from "@/lib/supabase/server";
 import type {
   Block,
+  BookChainStage,
   BlockEntityTag,
+  BlockRelation,
   BlockWithTags,
+  BookDetail,
+  BookMeta,
+  BookMoment,
+  BookSummary,
   Entity,
   EntityType,
   Entry,
   EntrySummary,
   EntryWithBlocks,
   MediaItem,
+  PersonDetail,
+  PersonMeta,
+  PersonSummary,
   SearchBlockResult,
   SearchResults,
   Sentiment,
@@ -765,4 +774,468 @@ export async function searchJournal(rawQuery: string): Promise<SearchResults> {
     blocks,
     entities: entitiesRes.data ?? [],
   };
+}
+
+async function signStoragePaths(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  paths: string[]
+): Promise<Map<string, string>> {
+  const unique = Array.from(new Set(paths.filter(Boolean)));
+  const map = new Map<string, string>();
+  if (unique.length === 0) return map;
+
+  const { data } = await supabase.storage
+    .from("journal-media")
+    .createSignedUrls(unique, 60 * 60);
+
+  for (const row of data ?? []) {
+    if (row.path && row.signedUrl) {
+      map.set(row.path, row.signedUrl);
+    }
+  }
+  return map;
+}
+
+export async function listPeopleSummaries(): Promise<PersonSummary[]> {
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+
+  if (!user) return [];
+
+  const { data: people, error: peopleErr } = await supabase
+    .from("entities")
+    .select("*")
+    .eq("user_id", user.id)
+    .eq("type", "person")
+    .order("name", { ascending: true })
+    .returns<Entity[]>();
+
+  if (peopleErr) throw new Error(peopleErr.message);
+  if (!people || people.length === 0) return [];
+
+  const personIds = people.map((p) => p.id);
+  const { data: links, error: linksErr } = await supabase
+    .from("block_entities")
+    .select("entity_id")
+    .in("entity_id", personIds)
+    .eq("user_id", user.id);
+
+  if (linksErr) throw new Error(linksErr.message);
+
+  const counts = new Map<string, number>();
+  for (const row of links ?? []) {
+    const id = row.entity_id as string;
+    counts.set(id, (counts.get(id) ?? 0) + 1);
+  }
+
+  const avatarPaths = people
+    .map((p) => ((p.meta ?? {}) as PersonMeta).avatar_path ?? "")
+    .filter(Boolean);
+  const signedAvatars = await signStoragePaths(supabase, avatarPaths);
+
+  return people.map((entity) => {
+    const meta = (entity.meta ?? {}) as PersonMeta;
+    const markers = Array.isArray(meta.status_markers)
+      ? [...meta.status_markers].sort((a, b) => a.date.localeCompare(b.date))
+      : [];
+    const currentStatus =
+      markers.length > 0 ? markers[markers.length - 1]!.label : null;
+    const avatarUrl = meta.avatar_path
+      ? signedAvatars.get(meta.avatar_path) ?? null
+      : null;
+
+    return {
+      entity,
+      meta,
+      avatarUrl,
+      momentCount: counts.get(entity.id) ?? 0,
+      currentStatus,
+    };
+  });
+}
+
+export async function getPersonDetail(
+  id: string
+): Promise<PersonDetail | null> {
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+
+  if (!user) return null;
+
+  const { data: entity, error: entErr } = await supabase
+    .from("entities")
+    .select("*")
+    .eq("user_id", user.id)
+    .eq("id", id)
+    .eq("type", "person")
+    .maybeSingle<Entity>();
+
+  if (entErr) throw new Error(entErr.message);
+  if (!entity) return null;
+
+  const meta = (entity.meta ?? {}) as PersonMeta;
+  const avatarMap = meta.avatar_path
+    ? await signStoragePaths(supabase, [meta.avatar_path])
+    : new Map<string, string>();
+  const avatarUrl = meta.avatar_path
+    ? avatarMap.get(meta.avatar_path) ?? null
+    : null;
+
+  const { data: links, error: linksErr } = await supabase
+    .from("block_entities")
+    .select("block_id")
+    .eq("user_id", user.id)
+    .eq("entity_id", entity.id);
+
+  if (linksErr) throw new Error(linksErr.message);
+
+  const blockIds = (links ?? []).map((l) => l.block_id as string);
+  if (blockIds.length === 0) {
+    return {
+      entity,
+      meta,
+      avatarUrl,
+      firstMentioned: null,
+      stats: {
+        moments: 0,
+        good: 0,
+        neutral: 0,
+        hard: 0,
+        conflict: 0,
+        important: 0,
+      },
+      monthlyCounts: [],
+      moments: [],
+      photos: [],
+    };
+  }
+
+  const [blocksRes, allTagsRes, mediaRes] = await Promise.all([
+    supabase
+      .from("blocks")
+      .select("id, plain_text, content, sentiment, importance, entry:entries(date)")
+      .in("id", blockIds)
+      .eq("user_id", user.id),
+    supabase
+      .from("block_entities")
+      .select("block_id, entity:entities(*)")
+      .in("block_id", blockIds)
+      .eq("user_id", user.id),
+    supabase
+      .from("media")
+      .select("*")
+      .in("block_id", blockIds)
+      .eq("user_id", user.id)
+      .returns<MediaItem[]>(),
+  ]);
+
+  if (blocksRes.error) throw new Error(blocksRes.error.message);
+  if (allTagsRes.error) throw new Error(allTagsRes.error.message);
+  if (mediaRes.error) throw new Error(mediaRes.error.message);
+
+  const tagsByBlockId = new Map<string, Entity[]>();
+  for (const row of allTagsRes.data ?? []) {
+    const rawEnt = Array.isArray(row.entity) ? row.entity[0] : row.entity;
+    if (!rawEnt) continue;
+    const list = tagsByBlockId.get(row.block_id) ?? [];
+    list.push(rawEnt as Entity);
+    tagsByBlockId.set(row.block_id, list);
+  }
+
+  const signedMedia = await signMediaUrls(supabase, mediaRes.data ?? []);
+  const mediaByBlockId = new Map<string, MediaItem[]>();
+  for (const m of signedMedia) {
+    if (!m.block_id) continue;
+    const list = mediaByBlockId.get(m.block_id) ?? [];
+    list.push(m);
+    mediaByBlockId.set(m.block_id, list);
+  }
+
+  const stats = {
+    moments: 0,
+    good: 0,
+    neutral: 0,
+    hard: 0,
+    conflict: 0,
+    important: 0,
+  };
+  let firstMentioned: string | null = null;
+  const monthBuckets = new Map<string, number>();
+  const moments: ThemeMoment[] = [];
+  const photos: MediaItem[] = [];
+
+  for (const row of blocksRes.data ?? []) {
+    const rawEntry = Array.isArray(row.entry) ? row.entry[0] : row.entry;
+    const entryDate = (rawEntry as { date?: string } | null)?.date ?? "";
+    if (!entryDate) continue;
+
+    stats.moments += 1;
+    const sentiment = (row.sentiment as Sentiment | null) ?? null;
+    if (sentiment === "good") stats.good += 1;
+    if (sentiment === "neutral") stats.neutral += 1;
+    if (sentiment === "hard") stats.hard += 1;
+    if (sentiment === "conflict") stats.conflict += 1;
+    const importance = typeof row.importance === "number" ? row.importance : null;
+    if (importance !== null && importance >= 6) stats.important += 1;
+
+    if (!firstMentioned || entryDate < firstMentioned) {
+      firstMentioned = entryDate;
+    }
+
+    const monthKey = entryDate.slice(0, 7);
+    monthBuckets.set(monthKey, (monthBuckets.get(monthKey) ?? 0) + 1);
+
+    const content = (row.content ?? {}) as {
+      text?: string;
+      caption?: string;
+      alt?: string;
+    };
+    const text = (
+      row.plain_text ??
+      content.text ??
+      content.caption ??
+      ""
+    ).trim();
+    const tags = tagsByBlockId.get(row.id) ?? [];
+    const blockMedia = (mediaByBlockId.get(row.id) ?? []).map((m) => ({
+      ...m,
+      entryDate,
+      caption: content.caption ?? null,
+      alt: content.alt ?? null,
+      tags,
+    }));
+
+    for (const pm of blockMedia) {
+      if (pm.type === "photo") photos.push(pm);
+    }
+
+    moments.push({
+      blockId: row.id,
+      entryDate,
+      year: Number(entryDate.slice(0, 4)),
+      text,
+      sentiment,
+      importance,
+      tags,
+      media: blockMedia,
+    });
+  }
+
+  moments.sort((a, b) => b.entryDate.localeCompare(a.entryDate));
+  photos.sort((a, b) => (b.entryDate ?? "").localeCompare(a.entryDate ?? ""));
+
+  const monthlyCounts = Array.from(monthBuckets.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([month, count]) => ({ month, count }));
+
+  return {
+    entity,
+    meta,
+    avatarUrl,
+    firstMentioned,
+    stats,
+    monthlyCounts,
+    moments,
+    photos,
+  };
+}
+
+export async function listBookSummaries(): Promise<BookSummary[]> {
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+
+  if (!user) return [];
+
+  const { data: books, error: bookErr } = await supabase
+    .from("entities")
+    .select("*")
+    .eq("user_id", user.id)
+    .eq("type", "book")
+    .order("name", { ascending: true })
+    .returns<Entity[]>();
+
+  if (bookErr) throw new Error(bookErr.message);
+  if (!books || books.length === 0) return [];
+
+  const bookIds = books.map((b) => b.id);
+  const { data: links, error: linksErr } = await supabase
+    .from("block_entities")
+    .select("entity_id")
+    .in("entity_id", bookIds)
+    .eq("user_id", user.id);
+
+  if (linksErr) throw new Error(linksErr.message);
+
+  const counts = new Map<string, number>();
+  for (const row of links ?? []) {
+    const id = row.entity_id as string;
+    counts.set(id, (counts.get(id) ?? 0) + 1);
+  }
+
+  return books.map((entity) => ({
+    entity,
+    meta: (entity.meta ?? {}) as BookMeta,
+    momentCount: counts.get(entity.id) ?? 0,
+  }));
+}
+
+function resolveBookStage(
+  explicitValue: number | null,
+  isQuote: boolean,
+  relation: BlockRelation | null
+): BookChainStage {
+  if (
+    explicitValue === 1 ||
+    explicitValue === 2 ||
+    explicitValue === 3 ||
+    explicitValue === 4
+  ) {
+    return explicitValue;
+  }
+  if (isQuote) return 1;
+  if (relation === "inspired") return 2;
+  if (relation === "applied") return 3;
+  if (relation === "contradicted") return 4;
+  return 2;
+}
+
+export async function getBookDetail(id: string): Promise<BookDetail | null> {
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+
+  if (!user) return null;
+
+  const { data: entity, error: entErr } = await supabase
+    .from("entities")
+    .select("*")
+    .eq("user_id", user.id)
+    .eq("id", id)
+    .eq("type", "book")
+    .maybeSingle<Entity>();
+
+  if (entErr) throw new Error(entErr.message);
+  if (!entity) return null;
+
+  const meta = (entity.meta ?? {}) as BookMeta;
+
+  const { data: links, error: linksErr } = await supabase
+    .from("block_entities")
+    .select("block_id, relation, value")
+    .eq("user_id", user.id)
+    .eq("entity_id", entity.id);
+
+  if (linksErr) throw new Error(linksErr.message);
+
+  const linkMap = new Map<
+    string,
+    { relation: BlockRelation | null; value: number | null }
+  >();
+  const blockIds: string[] = [];
+  for (const row of links ?? []) {
+    const bId = row.block_id as string;
+    blockIds.push(bId);
+    linkMap.set(bId, {
+      relation: (row.relation as BlockRelation | null) ?? null,
+      value: typeof row.value === "number" ? row.value : null,
+    });
+  }
+
+  if (blockIds.length === 0) {
+    return { entity, meta, moments: [] };
+  }
+
+  const [blocksRes, allTagsRes, mediaRes] = await Promise.all([
+    supabase
+      .from("blocks")
+      .select("id, plain_text, content, sentiment, importance, entry:entries(date)")
+      .in("id", blockIds)
+      .eq("user_id", user.id),
+    supabase
+      .from("block_entities")
+      .select("block_id, entity:entities(*)")
+      .in("block_id", blockIds)
+      .eq("user_id", user.id),
+    supabase
+      .from("media")
+      .select("*")
+      .in("block_id", blockIds)
+      .eq("user_id", user.id)
+      .returns<MediaItem[]>(),
+  ]);
+
+  if (blocksRes.error) throw new Error(blocksRes.error.message);
+  if (allTagsRes.error) throw new Error(allTagsRes.error.message);
+  if (mediaRes.error) throw new Error(mediaRes.error.message);
+
+  const tagsByBlockId = new Map<string, Entity[]>();
+  for (const row of allTagsRes.data ?? []) {
+    const rawEnt = Array.isArray(row.entity) ? row.entity[0] : row.entity;
+    if (!rawEnt) continue;
+    const list = tagsByBlockId.get(row.block_id) ?? [];
+    list.push(rawEnt as Entity);
+    tagsByBlockId.set(row.block_id, list);
+  }
+
+  const signedMedia = await signMediaUrls(supabase, mediaRes.data ?? []);
+  const mediaByBlockId = new Map<string, MediaItem[]>();
+  for (const m of signedMedia) {
+    if (!m.block_id) continue;
+    const list = mediaByBlockId.get(m.block_id) ?? [];
+    list.push(m);
+    mediaByBlockId.set(m.block_id, list);
+  }
+
+  const moments: BookMoment[] = [];
+  for (const row of blocksRes.data ?? []) {
+    const rawEntry = Array.isArray(row.entry) ? row.entry[0] : row.entry;
+    const entryDate = (rawEntry as { date?: string } | null)?.date ?? "";
+    if (!entryDate) continue;
+
+    const content = (row.content ?? {}) as {
+      type?: string;
+      text?: string;
+      caption?: string;
+      alt?: string;
+    };
+    const isQuote = content.type === "blockquote";
+    const text = (
+      row.plain_text ??
+      content.text ??
+      content.caption ??
+      ""
+    ).trim();
+    const linkInfo = linkMap.get(row.id) ?? { relation: null, value: null };
+    const tags = tagsByBlockId.get(row.id) ?? [];
+
+    moments.push({
+      blockId: row.id,
+      entryDate,
+      year: Number(entryDate.slice(0, 4)),
+      text,
+      sentiment: (row.sentiment as Sentiment | null) ?? null,
+      importance: typeof row.importance === "number" ? row.importance : null,
+      tags,
+      media: (mediaByBlockId.get(row.id) ?? []).map((m) => ({
+        ...m,
+        entryDate,
+        caption: content.caption ?? null,
+        alt: content.alt ?? null,
+        tags,
+      })),
+      relation: linkInfo.relation,
+      stage: resolveBookStage(linkInfo.value, isQuote, linkInfo.relation),
+      isQuote,
+    });
+  }
+
+  moments.sort((a, b) => a.entryDate.localeCompare(b.entryDate));
+  return { entity, meta, moments };
 }

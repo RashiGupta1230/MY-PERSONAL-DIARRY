@@ -5,7 +5,7 @@ import Suggestion, { type SuggestionProps } from "@tiptap/suggestion";
 import { PluginKey } from "@tiptap/pm/state";
 
 export interface SlashMenuItem {
-  id: "photo" | "quote" | "paragraph";
+  id: "photo" | "quote" | "book" | "paragraph";
   label: string;
   hint: string;
 }
@@ -13,6 +13,7 @@ export interface SlashMenuItem {
 const SLASH_ITEMS: SlashMenuItem[] = [
   { id: "photo", label: "Photo", hint: "Tape a photo into this page" },
   { id: "quote", label: "Quote", hint: "A passage worth keeping" },
+  { id: "book", label: "Book", hint: "Link this block to a book" },
   { id: "paragraph", label: "Text", hint: "Plain journal paragraph" },
 ];
 

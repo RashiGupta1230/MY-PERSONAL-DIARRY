@@ -30,13 +30,21 @@ interface PaperTagProps {
 
 export function PaperTag({ entity, onRemove, prefix }: PaperTagProps) {
   const isPerson = entity.type === "person";
-  const labelPrefix = prefix ?? (isPerson ? "@" : "#");
+  const isBook = entity.type === "book";
+  const labelPrefix =
+    prefix !== undefined ? prefix : isPerson ? "@" : isBook ? "" : "#";
+
+  const bg = isPerson
+    ? "var(--tag-person-bg)"
+    : isBook
+    ? "var(--tag-book-bg)"
+    : "var(--tag-bg)";
 
   return (
     <span
       className="inline-flex items-center gap-1.5 px-2.5 py-0.5 text-[17px] leading-tight transition-transform duration-150 ease-out hover:-translate-y-0.5"
       style={{
-        backgroundColor: isPerson ? "var(--tag-person-bg)" : "var(--tag-bg)",
+        backgroundColor: bg,
         color: "var(--ink)",
         borderRadius: "var(--radius)",
         boxShadow: "var(--shadow)",
