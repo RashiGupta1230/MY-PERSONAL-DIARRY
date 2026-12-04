@@ -8,6 +8,7 @@ import { ImagePlus } from "lucide-react";
 import type {
   BookChainStage,
   BlockContent,
+  BlockLinkKind,
   BlockRelation,
   BlockWithTags,
   Entity,
@@ -18,14 +19,17 @@ import type {
 } from "@/lib/types";
 import {
   attachEntityToBlock,
+  createBlockLinkAction,
   createOrGetEntity,
   deleteBlockAction,
   detachEntityFromBlock,
   restoreBlockAction,
   saveEntryBlocks,
   updateBlockEntityLinkAction,
+  updateBlockImportanceAction,
   updateBlockNoteAction,
   updateBlockSentimentAction,
+  updateBlockTraitValueAction,
   uploadBlockPhotoAction,
 } from "@/lib/actions";
 import { preparePhotoForUpload } from "@/lib/photoClient";
@@ -234,6 +238,28 @@ export function EntryEditor({
     }
     return map;
   });
+  const [importanceByBlockId, setImportanceByBlockId] = useState<
+    Record<string, number | null>
+  >(() => {
+    const map: Record<string, number | null> = {};
+    for (const b of initialBlocks) {
+      if (b.importance !== null) map[b.id] = b.importance;
+    }
+    return map;
+  });
+  const [traitValuesByKey, setTraitValuesByKey] = useState<
+    Record<string, number>
+  >(() => {
+    const map: Record<string, number> = {};
+    for (const b of initialBlocks) {
+      for (const t of b.tags) {
+        if (t.entity.type === "trait" && typeof t.value === "number") {
+          map[`${b.id}:${t.entity.id}`] = t.value;
+        }
+      }
+    }
+    return map;
+  });
   const [linkMetaByKey, setLinkMetaByKey] = useState<
     Record<
       string,
@@ -369,12 +395,20 @@ export function EntryEditor({
       const currentBlocks = serializeDoc(ed, notesByBlockIdRef.current);
       const targetBlock = currentBlocks.find((b) => b.id === targetBlockId);
       if (targetBlock) {
+        const defaultValue = entity.type === "trait" ? 3 : null;
+        if (defaultValue !== null) {
+          setTraitValuesByKey((prev) => ({
+            ...prev,
+            [`${targetBlockId}:${entity.id}`]: defaultValue,
+          }));
+        }
         await attachEntityToBlock({
           entryDate: date,
           blockId: targetBlockId,
           entityId: entity.id,
           position: targetBlock.position,
           content: targetBlock.content,
+          value: defaultValue,
         });
         setSaveStatus("saved");
       }
@@ -743,12 +777,20 @@ export function EntryEditor({
     const blocks = serializeDoc(editor, notesByBlockIdRef.current);
     const target = blocks.find((b) => b.id === blockId);
     if (target) {
+      const defaultValue = entity.type === "trait" ? 3 : null;
+      if (defaultValue !== null) {
+        setTraitValuesByKey((prev) => ({
+          ...prev,
+          [`${blockId}:${entity!.id}`]: defaultValue,
+        }));
+      }
       await attachEntityToBlock({
         entryDate: date,
         blockId,
         entityId: entity.id,
         position: target.position,
         content: target.content,
+        value: defaultValue,
       });
       setSaveStatus("saved");
     }
@@ -815,6 +857,63 @@ export function EntryEditor({
       entityId,
       relation,
       stage,
+      entryDate: date,
+    });
+    setSaveStatus("saved");
+  };
+
+  const handleUpdateImportance = async (
+    blockId: string,
+    importance: number | null
+  ) => {
+    if (!editor) return;
+    setImportanceByBlockId((prev) => ({ ...prev, [blockId]: importance }));
+    metadataByBlockIdRef.current[blockId] = {
+      sentiment: metadataByBlockIdRef.current[blockId]?.sentiment ?? null,
+      importance,
+    };
+    const blocks = serializeDoc(editor, notesByBlockIdRef.current);
+    const target = blocks.find((b) => b.id === blockId);
+    setSaveStatus("saving");
+    await updateBlockImportanceAction({
+      entryDate: date,
+      blockId,
+      importance,
+      position: target?.position,
+      content: target?.content,
+    });
+    setSaveStatus("saved");
+  };
+
+  const handleUpdateTraitValue = async (
+    blockId: string,
+    entityId: string,
+    value: number
+  ) => {
+    setTraitValuesByKey((prev) => ({
+      ...prev,
+      [`${blockId}:${entityId}`]: value,
+    }));
+    setSaveStatus("saving");
+    await updateBlockTraitValueAction({
+      entryDate: date,
+      blockId,
+      entityId,
+      value,
+    });
+    setSaveStatus("saved");
+  };
+
+  const handleLinkBlocks = async (
+    sourceBlockId: string,
+    targetBlockId: string,
+    kind: BlockLinkKind
+  ) => {
+    setSaveStatus("saving");
+    await createBlockLinkAction({
+      fromBlock: sourceBlockId,
+      toBlock: targetBlockId,
+      kind,
       entryDate: date,
     });
     setSaveStatus("saved");
@@ -1048,6 +1147,8 @@ export function EntryEditor({
             blocks={marginLayouts}
             tagsByBlockId={tagsByBlockId}
             sentimentsByBlockId={sentimentsByBlockId}
+            importanceByBlockId={importanceByBlockId}
+            traitValuesByKey={traitValuesByKey}
             linkMetaByKey={linkMetaByKey}
             allEntities={entities}
             activeBlockId={activeBlockId}
@@ -1056,6 +1157,13 @@ export function EntryEditor({
             onRemoveTag={(bId, eId) => void handleRemoveTag(bId, eId)}
             onQuickAddTag={(bId, t, n) => void handleQuickAddTag(bId, t, n)}
             onUpdateSentiment={(bId, s) => void handleUpdateSentiment(bId, s)}
+            onUpdateImportance={(bId, imp) =>
+              void handleUpdateImportance(bId, imp)
+            }
+            onUpdateTraitValue={(bId, eId, val) =>
+              void handleUpdateTraitValue(bId, eId, val)
+            }
+            onLinkBlocks={(src, tgt, k) => void handleLinkBlocks(src, tgt, k)}
             onUpdateBookLink={(bId, eId, r, st) =>
               void handleUpdateBookLink(bId, eId, r, st)
             }

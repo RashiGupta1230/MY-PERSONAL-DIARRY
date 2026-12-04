@@ -137,6 +137,14 @@ export function JournalListClient({ entries }: { entries: EntrySummary[] }) {
           >
             Import old notes
           </Link>
+
+          <Link
+            href="/review"
+            className="px-3 py-2 text-[15px] no-underline hover:underline"
+            style={{ color: "var(--muted)" }}
+          >
+            Review unrated
+          </Link>
         </div>
 
         <div

@@ -3,6 +3,7 @@ import type {
   Block,
   BookChainStage,
   BlockEntityTag,
+  BlockLinkKind,
   BlockRelation,
   BlockWithTags,
   BookDetail,
@@ -14,15 +15,23 @@ import type {
   Entry,
   EntrySummary,
   EntryWithBlocks,
+  GrowthPoint,
+  GrowthTraitDetail,
+  GrowthTraitSummary,
   MediaItem,
   PersonDetail,
   PersonMeta,
   PersonSummary,
+  ReviewBlockItem,
+  RippleEdge,
+  RippleGraphData,
+  RippleNode,
   SearchBlockResult,
   SearchResults,
   Sentiment,
   ThemeMoment,
   ThemeSummary,
+  TurningPointItem,
 } from "@/lib/types";
 
 async function signMediaUrls(
@@ -1238,4 +1247,462 @@ export async function getBookDetail(id: string): Promise<BookDetail | null> {
 
   moments.sort((a, b) => a.entryDate.localeCompare(b.entryDate));
   return { entity, meta, moments };
+}
+
+export async function listGrowthTraits(): Promise<GrowthTraitSummary[]> {
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+
+  if (!user) return [];
+
+  const { data: traits, error: traitsErr } = await supabase
+    .from("entities")
+    .select("*")
+    .eq("user_id", user.id)
+    .eq("type", "trait")
+    .order("name", { ascending: true })
+    .returns<Entity[]>();
+
+  if (traitsErr) throw new Error(traitsErr.message);
+  if (!traits || traits.length === 0) return [];
+
+  const traitIds = traits.map((t) => t.id);
+  const { data: links, error: linksErr } = await supabase
+    .from("block_entities")
+    .select(
+      "entity_id, value, block:blocks(id, plain_text, content, sentiment, entry:entries(date))"
+    )
+    .in("entity_id", traitIds)
+    .eq("user_id", user.id);
+
+  if (linksErr) throw new Error(linksErr.message);
+
+  const pointsByTrait = new Map<string, GrowthPoint[]>();
+  for (const row of links ?? []) {
+    const entityId = row.entity_id as string;
+    const rawBlock = Array.isArray(row.block) ? row.block[0] : row.block;
+    if (!rawBlock) continue;
+    const b = rawBlock as {
+      id: string;
+      plain_text: string | null;
+      content: { text?: string; caption?: string } | null;
+      sentiment: Sentiment | null;
+      entry: { date: string } | Array<{ date: string }> | null;
+    };
+    const rawEntry = Array.isArray(b.entry) ? b.entry[0] : b.entry;
+    const entryDate = rawEntry?.date ?? "";
+    if (!entryDate) continue;
+
+    const val =
+      typeof row.value === "number" && row.value >= 1 && row.value <= 5
+        ? row.value
+        : 3;
+
+    const list = pointsByTrait.get(entityId) ?? [];
+    list.push({
+      blockId: b.id,
+      entryDate,
+      value: val,
+      text: (b.plain_text ?? b.content?.text ?? b.content?.caption ?? "").trim(),
+      sentiment: b.sentiment ?? null,
+      tags: [],
+    });
+    pointsByTrait.set(entityId, list);
+  }
+
+  return traits.map((entity) => {
+    const pts = (pointsByTrait.get(entity.id) ?? []).sort((a, b) =>
+      a.entryDate.localeCompare(b.entryDate)
+    );
+    return {
+      entity,
+      points: pts,
+      firstValue: pts.length > 0 ? pts[0]!.value : null,
+      latestValue: pts.length > 0 ? pts[pts.length - 1]!.value : null,
+    };
+  });
+}
+
+export async function getGrowthTraitDetail(
+  slug: string
+): Promise<GrowthTraitDetail | null> {
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+
+  if (!user) return null;
+
+  const { data: entity, error: entErr } = await supabase
+    .from("entities")
+    .select("*")
+    .eq("user_id", user.id)
+    .eq("type", "trait")
+    .eq("slug", slug)
+    .maybeSingle<Entity>();
+
+  if (entErr) throw new Error(entErr.message);
+  if (!entity) return null;
+
+  const { data: links, error: linksErr } = await supabase
+    .from("block_entities")
+    .select("block_id, value")
+    .eq("user_id", user.id)
+    .eq("entity_id", entity.id);
+
+  if (linksErr) throw new Error(linksErr.message);
+
+  const valueByBlock = new Map<string, number>();
+  const blockIds: string[] = [];
+  for (const l of links ?? []) {
+    const bId = l.block_id as string;
+    blockIds.push(bId);
+    valueByBlock.set(
+      bId,
+      typeof l.value === "number" && l.value >= 1 && l.value <= 5 ? l.value : 3
+    );
+  }
+
+  if (blockIds.length === 0) {
+    return { entity, points: [], firstValue: null, latestValue: null };
+  }
+
+  const [blocksRes, allTagsRes] = await Promise.all([
+    supabase
+      .from("blocks")
+      .select("id, plain_text, content, sentiment, entry:entries(date)")
+      .in("id", blockIds)
+      .eq("user_id", user.id),
+    supabase
+      .from("block_entities")
+      .select("block_id, entity:entities(*)")
+      .in("block_id", blockIds)
+      .eq("user_id", user.id),
+  ]);
+
+  if (blocksRes.error) throw new Error(blocksRes.error.message);
+  if (allTagsRes.error) throw new Error(allTagsRes.error.message);
+
+  const tagsByBlockId = new Map<string, Entity[]>();
+  for (const row of allTagsRes.data ?? []) {
+    const rawEnt = Array.isArray(row.entity) ? row.entity[0] : row.entity;
+    if (!rawEnt) continue;
+    const list = tagsByBlockId.get(row.block_id) ?? [];
+    list.push(rawEnt as Entity);
+    tagsByBlockId.set(row.block_id, list);
+  }
+
+  const points: GrowthPoint[] = [];
+  for (const row of blocksRes.data ?? []) {
+    const rawEntry = Array.isArray(row.entry) ? row.entry[0] : row.entry;
+    const entryDate = (rawEntry as { date?: string } | null)?.date ?? "";
+    if (!entryDate) continue;
+    const content = (row.content ?? {}) as { text?: string; caption?: string };
+    points.push({
+      blockId: row.id,
+      entryDate,
+      value: valueByBlock.get(row.id) ?? 3,
+      text: (row.plain_text ?? content.text ?? content.caption ?? "").trim(),
+      sentiment: (row.sentiment as Sentiment | null) ?? null,
+      tags: tagsByBlockId.get(row.id) ?? [],
+    });
+  }
+
+  points.sort((a, b) => a.entryDate.localeCompare(b.entryDate));
+
+  return {
+    entity,
+    points,
+    firstValue: points.length > 0 ? points[0]!.value : null,
+    latestValue: points.length > 0 ? points[points.length - 1]!.value : null,
+  };
+}
+
+export async function listUnratedBlocks(
+  limit = 60
+): Promise<ReviewBlockItem[]> {
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+
+  if (!user) return [];
+
+  const { data: blockRows, error: blockErr } = await supabase
+    .from("blocks")
+    .select("id, plain_text, content, sentiment, created_at, entry:entries(date)")
+    .eq("user_id", user.id)
+    .is("importance", null)
+    .order("created_at", { ascending: false })
+    .limit(limit);
+
+  if (blockErr) throw new Error(blockErr.message);
+
+  const candidateIds = (blockRows ?? []).map((b) => b.id as string);
+  if (candidateIds.length === 0) return [];
+
+  const [tagsRes, mediaRes] = await Promise.all([
+    supabase
+      .from("block_entities")
+      .select("block_id, entity:entities(*)")
+      .in("block_id", candidateIds)
+      .eq("user_id", user.id),
+    supabase
+      .from("media")
+      .select("*")
+      .in("block_id", candidateIds)
+      .eq("user_id", user.id)
+      .returns<MediaItem[]>(),
+  ]);
+
+  if (tagsRes.error) throw new Error(tagsRes.error.message);
+  if (mediaRes.error) throw new Error(mediaRes.error.message);
+
+  const tagsByBlockId = new Map<string, Entity[]>();
+  for (const row of tagsRes.data ?? []) {
+    const rawEnt = Array.isArray(row.entity) ? row.entity[0] : row.entity;
+    if (!rawEnt) continue;
+    const list = tagsByBlockId.get(row.block_id) ?? [];
+    list.push(rawEnt as Entity);
+    tagsByBlockId.set(row.block_id, list);
+  }
+
+  const signedMedia = await signMediaUrls(supabase, mediaRes.data ?? []);
+  const mediaByBlockId = new Map<string, MediaItem[]>();
+  for (const m of signedMedia) {
+    if (!m.block_id) continue;
+    const list = mediaByBlockId.get(m.block_id) ?? [];
+    list.push(m);
+    mediaByBlockId.set(m.block_id, list);
+  }
+
+  const items: ReviewBlockItem[] = [];
+  for (const row of blockRows ?? []) {
+    const rawEntry = Array.isArray(row.entry) ? row.entry[0] : row.entry;
+    const entryDate = (rawEntry as { date?: string } | null)?.date ?? "";
+    if (!entryDate) continue;
+    const content = (row.content ?? {}) as { text?: string; caption?: string; alt?: string };
+    const text = (row.plain_text ?? content.text ?? content.caption ?? "").trim();
+    const media = (mediaByBlockId.get(row.id) ?? []).map((m) => ({
+      ...m,
+      entryDate,
+      caption: content.caption ?? null,
+      alt: content.alt ?? null,
+    }));
+
+    if (!text && media.length === 0) continue;
+
+    items.push({
+      blockId: row.id,
+      entryDate,
+      text,
+      sentiment: (row.sentiment as Sentiment | null) ?? null,
+      tags: tagsByBlockId.get(row.id) ?? [],
+      media,
+    });
+  }
+
+  return items;
+}
+
+export async function listTurningPoints(): Promise<TurningPointItem[]> {
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+
+  if (!user) return [];
+
+  const { data: blockRows, error: blockErr } = await supabase
+    .from("blocks")
+    .select("id, plain_text, content, sentiment, importance, entry:entries(date)")
+    .eq("user_id", user.id)
+    .gte("importance", 8);
+
+  if (blockErr) throw new Error(blockErr.message);
+  if (!blockRows || blockRows.length === 0) return [];
+
+  const blockIds = blockRows.map((b) => b.id as string);
+  const [tagsRes, mediaRes] = await Promise.all([
+    supabase
+      .from("block_entities")
+      .select("block_id, entity:entities(*)")
+      .in("block_id", blockIds)
+      .eq("user_id", user.id),
+    supabase
+      .from("media")
+      .select("*")
+      .in("block_id", blockIds)
+      .eq("user_id", user.id)
+      .returns<MediaItem[]>(),
+  ]);
+
+  if (tagsRes.error) throw new Error(tagsRes.error.message);
+  if (mediaRes.error) throw new Error(mediaRes.error.message);
+
+  const tagsByBlockId = new Map<string, Entity[]>();
+  for (const row of tagsRes.data ?? []) {
+    const rawEnt = Array.isArray(row.entity) ? row.entity[0] : row.entity;
+    if (!rawEnt) continue;
+    const list = tagsByBlockId.get(row.block_id) ?? [];
+    list.push(rawEnt as Entity);
+    tagsByBlockId.set(row.block_id, list);
+  }
+
+  const signedMedia = await signMediaUrls(supabase, mediaRes.data ?? []);
+  const mediaByBlockId = new Map<string, MediaItem[]>();
+  for (const m of signedMedia) {
+    if (!m.block_id) continue;
+    const list = mediaByBlockId.get(m.block_id) ?? [];
+    list.push(m);
+    mediaByBlockId.set(m.block_id, list);
+  }
+
+  const items: TurningPointItem[] = [];
+  for (const row of blockRows) {
+    const rawEntry = Array.isArray(row.entry) ? row.entry[0] : row.entry;
+    const entryDate = (rawEntry as { date?: string } | null)?.date ?? "";
+    if (!entryDate) continue;
+    const content = (row.content ?? {}) as { text?: string; caption?: string; alt?: string };
+    const text = (row.plain_text ?? content.text ?? content.caption ?? "").trim();
+    const tags = tagsByBlockId.get(row.id) ?? [];
+    const media = (mediaByBlockId.get(row.id) ?? []).map((m) => ({
+      ...m,
+      entryDate,
+      caption: content.caption ?? null,
+      alt: content.alt ?? null,
+      tags,
+    }));
+
+    items.push({
+      blockId: row.id,
+      entryDate,
+      year: Number(entryDate.slice(0, 4)),
+      text,
+      importance: Number(row.importance ?? 8),
+      sentiment: (row.sentiment as Sentiment | null) ?? null,
+      tags,
+      media,
+    });
+  }
+
+  items.sort((a, b) => a.entryDate.localeCompare(b.entryDate));
+  return items;
+}
+
+export async function getBlockRipple(
+  rootBlockId: string
+): Promise<RippleGraphData> {
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+
+  if (!user) {
+    return { rootBlockId, nodes: [], edges: [] };
+  }
+
+  let rawEdges: Array<{
+    from_block: string;
+    to_block: string;
+    kind: BlockLinkKind;
+    depth: number;
+  }> = [];
+
+  const { data: rpcRows, error: rpcErr } = await supabase.rpc(
+    "get_block_ripple",
+    { root_block_id: rootBlockId, max_depth: 5 }
+  );
+
+  if (!rpcErr && Array.isArray(rpcRows)) {
+    rawEdges = rpcRows as typeof rawEdges;
+  } else {
+    // Fallback BFS up to depth 5 if 002_phase4_ripple.sql hasn't been applied yet
+    const { data: allLinks } = await supabase
+      .from("block_links")
+      .select("from_block, to_block, kind")
+      .eq("user_id", user.id);
+
+    const visited = new Set<string>([rootBlockId]);
+    let frontier = [rootBlockId];
+
+    for (let depth = 1; depth <= 5 && frontier.length > 0; depth++) {
+      const nextFrontier: string[] = [];
+      for (const cur of frontier) {
+        for (const l of allLinks ?? []) {
+          const from = l.from_block as string;
+          const to = l.to_block as string;
+          const kind = (l.kind as BlockLinkKind) || "led_to";
+          if (from === cur || to === cur) {
+            rawEdges.push({ from_block: from, to_block: to, kind, depth });
+            const neighbor = from === cur ? to : from;
+            if (!visited.has(neighbor)) {
+              visited.add(neighbor);
+              nextFrontier.push(neighbor);
+            }
+          }
+        }
+      }
+      frontier = nextFrontier;
+    }
+  }
+
+  const depthByNode = new Map<string, number>([[rootBlockId, 0]]);
+  const edges: RippleEdge[] = [];
+  const edgeKeys = new Set<string>();
+
+  for (const e of rawEdges) {
+    const key = `${e.from_block}:${e.to_block}`;
+    if (!edgeKeys.has(key)) {
+      edgeKeys.add(key);
+      edges.push({
+        fromBlock: e.from_block,
+        toBlock: e.to_block,
+        kind: e.kind || "led_to",
+      });
+    }
+    if (!depthByNode.has(e.from_block)) {
+      depthByNode.set(e.from_block, e.depth);
+    } else {
+      depthByNode.set(
+        e.from_block,
+        Math.min(depthByNode.get(e.from_block)!, e.depth)
+      );
+    }
+    if (!depthByNode.has(e.to_block)) {
+      depthByNode.set(e.to_block, e.depth);
+    } else {
+      depthByNode.set(
+        e.to_block,
+        Math.min(depthByNode.get(e.to_block)!, e.depth)
+      );
+    }
+  }
+
+  const nodeIds = Array.from(depthByNode.keys());
+  const { data: blockRows, error: blocksErr } = await supabase
+    .from("blocks")
+    .select("id, plain_text, content, importance, entry:entries(date)")
+    .in("id", nodeIds)
+    .eq("user_id", user.id);
+
+  if (blocksErr) throw new Error(blocksErr.message);
+
+  const nodes: RippleNode[] = (blockRows ?? []).map((row) => {
+    const rawEntry = Array.isArray(row.entry) ? row.entry[0] : row.entry;
+    const entryDate = (rawEntry as { date?: string } | null)?.date ?? "";
+    const content = (row.content ?? {}) as { text?: string; caption?: string };
+    return {
+      blockId: row.id,
+      entryDate,
+      text: (row.plain_text ?? content.text ?? content.caption ?? "").trim(),
+      importance: typeof row.importance === "number" ? row.importance : null,
+      depth: depthByNode.get(row.id) ?? 1,
+    };
+  });
+
+  nodes.sort((a, b) => a.depth - b.depth || a.entryDate.localeCompare(b.entryDate));
+  return { rootBlockId, nodes, edges };
 }

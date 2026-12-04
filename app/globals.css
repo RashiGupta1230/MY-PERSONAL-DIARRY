@@ -13,7 +13,11 @@
   --shadow: 0 1px 1px rgba(42, 38, 34, 0.06), 0 6px 18px rgba(42, 38, 34, 0.08);
   --shadow-hover: 0 3px 6px rgba(42, 38, 34, 0.08), 0 12px 26px rgba(42, 38, 34, 0.12);
   --night: #1B1F3B;          /* Turning Points background */
+  --night-surface: #24294D;
   --night-ink: #ECE8F5;
+  --night-muted: #A9AED1;
+  --night-rule: rgba(236, 232, 245, 0.16);
+  --night-glow: rgba(140, 154, 214, 0.45);
   --tag-bg: #EFE6CF;         /* paper tag */
   --tag-person-bg: #E2EAD9;  /* subtle sage paper tag for people */
   --tag-book-bg: #DCE3EE;    /* subtle slate paper tag for books */

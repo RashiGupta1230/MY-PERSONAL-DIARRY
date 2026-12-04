@@ -3,10 +3,11 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
-import { searchJournal } from "@/lib/queries";
+import { getBlockRipple, searchJournal } from "@/lib/queries";
 import type {
   BookChainStage,
   BlockContent,
+  BlockLinkKind,
   BlockRelation,
   BookMeta,
   Entity,
@@ -15,6 +16,7 @@ import type {
   OpenLibraryCandidate,
   PersonMeta,
   PersonStatusMarker,
+  RippleGraphData,
   SearchResults,
   Sentiment,
 } from "@/lib/types";
@@ -1020,4 +1022,131 @@ export async function updateBlockEntityLinkAction(input: {
 
   revalidatePath(`/books/${input.entityId}`);
   revalidatePath(`/journal/${input.entryDate}`);
+}
+
+export async function updateBlockImportanceAction(input: {
+  entryDate: string;
+  blockId: string;
+  importance: number | null;
+  position?: number;
+  content?: BlockContent;
+}): Promise<void> {
+  const { supabase, user } = await requireUser();
+
+  if (
+    input.importance !== null &&
+    (!Number.isInteger(input.importance) ||
+      input.importance < 1 ||
+      input.importance > 10)
+  ) {
+    throw new Error("Importance must be between 1 and 10.");
+  }
+
+  if (input.content !== undefined && input.position !== undefined) {
+    const entryId = await ensureEntryId(supabase, user.id, input.entryDate);
+    const { error } = await supabase.from("blocks").upsert(
+      {
+        id: input.blockId,
+        user_id: user.id,
+        entry_id: entryId,
+        position: input.position,
+        content: input.content,
+        importance: input.importance,
+      },
+      { onConflict: "id" }
+    );
+    if (error) throw new Error(error.message);
+  } else {
+    const { error } = await supabase
+      .from("blocks")
+      .update({ importance: input.importance })
+      .eq("id", input.blockId)
+      .eq("user_id", user.id);
+    if (error) throw new Error(error.message);
+  }
+
+  revalidatePath(`/journal/${input.entryDate}`);
+  revalidatePath("/review");
+  revalidatePath("/turning-points");
+  revalidatePath("/people");
+}
+
+export async function updateBlockTraitValueAction(input: {
+  entryDate: string;
+  blockId: string;
+  entityId: string;
+  value: number;
+}): Promise<void> {
+  const { supabase, user } = await requireUser();
+
+  if (!Number.isInteger(input.value) || input.value < 1 || input.value > 5) {
+    throw new Error("Growth intensity must be between 1 and 5.");
+  }
+
+  const { error } = await supabase
+    .from("block_entities")
+    .update({ value: input.value })
+    .eq("block_id", input.blockId)
+    .eq("entity_id", input.entityId)
+    .eq("user_id", user.id);
+
+  if (error) throw new Error(error.message);
+
+  revalidatePath(`/journal/${input.entryDate}`);
+  revalidatePath("/growth");
+}
+
+export async function createBlockLinkAction(input: {
+  fromBlock: string;
+  toBlock: string;
+  kind: BlockLinkKind;
+  entryDate?: string;
+}): Promise<void> {
+  const { supabase, user } = await requireUser();
+
+  if (!input.fromBlock || !input.toBlock || input.fromBlock === input.toBlock) {
+    throw new Error("Please select two distinct blocks to link.");
+  }
+
+  const { error } = await supabase.from("block_links").upsert(
+    {
+      from_block: input.fromBlock,
+      to_block: input.toBlock,
+      user_id: user.id,
+      kind: input.kind,
+    },
+    { onConflict: "from_block,to_block" }
+  );
+
+  if (error) throw new Error(error.message);
+
+  revalidatePath("/turning-points");
+  if (input.entryDate) {
+    revalidatePath(`/journal/${input.entryDate}`);
+  }
+}
+
+export async function deleteBlockLinkAction(input: {
+  fromBlock: string;
+  toBlock: string;
+}): Promise<void> {
+  const { supabase, user } = await requireUser();
+
+  const { error } = await supabase
+    .from("block_links")
+    .delete()
+    .eq("from_block", input.fromBlock)
+    .eq("to_block", input.toBlock)
+    .eq("user_id", user.id);
+
+  if (error) throw new Error(error.message);
+
+  revalidatePath("/turning-points");
+}
+
+export async function getBlockRippleAction(
+  rootBlockId: string
+): Promise<RippleGraphData> {
+  await requireUser();
+  return getBlockRipple(rootBlockId);
 }

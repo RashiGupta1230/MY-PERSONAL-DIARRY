@@ -125,10 +125,21 @@ export function createEntitySuggestionExtension(
           char: options.char,
           allowSpaces: false,
           items: ({ query }) => {
-            const q = query.trim().toLowerCase();
+            const rawTrimmed = query.trim();
+            const isGrowthSyntax =
+              options.char === "#" && /^growth:/i.test(rawTrimmed);
+            const cleanQuery = isGrowthSyntax
+              ? rawTrimmed.replace(/^growth:/i, "").trim()
+              : rawTrimmed;
+            const q = cleanQuery.toLowerCase();
+
             const pool = options
               .getEntities()
-              .filter((e) => options.allowedTypes.includes(e.type));
+              .filter((e) =>
+                isGrowthSyntax
+                  ? e.type === "trait"
+                  : options.allowedTypes.includes(e.type)
+              );
 
             const matches: SuggestionItem[] = pool
               .filter((e) => !q || e.name.toLowerCase().includes(q))
@@ -139,15 +150,14 @@ export function createEntitySuggestionExtension(
                 type: e.type,
               }));
 
-            const trimmed = query.trim();
-            if (trimmed.length > 0) {
-              const targetSlug = slugify(trimmed);
+            if (cleanQuery.length > 0) {
+              const targetSlug = slugify(cleanQuery);
               const hasExact = pool.some((e) => e.slug === targetSlug);
               if (!hasExact) {
                 matches.push({
                   id: null,
-                  name: trimmed,
-                  type: options.defaultCreateType,
+                  name: cleanQuery,
+                  type: isGrowthSyntax ? "trait" : options.defaultCreateType,
                   isCreate: true,
                 });
               }

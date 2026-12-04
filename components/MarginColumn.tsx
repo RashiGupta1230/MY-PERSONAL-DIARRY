@@ -1,16 +1,21 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { MoreHorizontal, Plus } from "lucide-react";
+import { Link2, MoreHorizontal, Plus } from "lucide-react";
 import type {
   BookChainStage,
+  BlockLinkKind,
   BlockRelation,
   Entity,
   EntityType,
+  SearchBlockResult,
   Sentiment,
 } from "@/lib/types";
+import { searchJournalAction } from "@/lib/actions";
 import { PaperTag } from "@/components/PaperTag";
 import { SentimentPicker } from "@/components/SentimentPicker";
+import { ImportanceSlider } from "@/components/ImportanceSlider";
+import { formatDateHeader } from "@/lib/utils";
 
 export interface MarginBlockLayout {
   blockId: string;
@@ -42,6 +47,8 @@ interface MarginColumnProps {
   blocks: MarginBlockLayout[];
   tagsByBlockId: Record<string, Entity[]>;
   sentimentsByBlockId: Record<string, Sentiment | null>;
+  importanceByBlockId: Record<string, number | null>;
+  traitValuesByKey: Record<string, number>;
   linkMetaByKey: Record<
     string,
     { relation: BlockRelation | null; stage: BookChainStage | null }
@@ -57,6 +64,13 @@ interface MarginColumnProps {
     nameOrId: { entityId?: string; name?: string }
   ) => void;
   onUpdateSentiment: (blockId: string, sentiment: Sentiment | null) => void;
+  onUpdateImportance: (blockId: string, importance: number | null) => void;
+  onUpdateTraitValue: (blockId: string, entityId: string, value: number) => void;
+  onLinkBlocks: (
+    sourceBlockId: string,
+    targetBlockId: string,
+    kind: BlockLinkKind
+  ) => void;
   onUpdateBookLink: (
     blockId: string,
     entityId: string,
@@ -71,6 +85,8 @@ export function MarginColumn({
   blocks,
   tagsByBlockId,
   sentimentsByBlockId,
+  importanceByBlockId,
+  traitValuesByKey,
   linkMetaByKey,
   allEntities,
   activeBlockId,
@@ -79,6 +95,9 @@ export function MarginColumn({
   onRemoveTag,
   onQuickAddTag,
   onUpdateSentiment,
+  onUpdateImportance,
+  onUpdateTraitValue,
+  onLinkBlocks,
   onUpdateBookLink,
   onSaveNote,
   onRequestDeleteBlock,
@@ -92,6 +111,11 @@ export function MarginColumn({
   const [tagInput, setTagInput] = useState("");
   const [tagKind, setTagKind] = useState<EntityType>("theme");
 
+  const [linkingBlockId, setLinkingBlockId] = useState<string | null>(null);
+  const [linkKind, setLinkKind] = useState<BlockLinkKind>("led_to");
+  const [linkQuery, setLinkQuery] = useState("");
+  const [linkResults, setLinkResults] = useState<SearchBlockResult[]>([]);
+
   useEffect(() => {
     if (requestedBookTagBlockId) {
       setTagInputBlockId(requestedBookTagBlockId);
@@ -100,6 +124,20 @@ export function MarginColumn({
       onClearRequestedBookTag();
     }
   }, [requestedBookTagBlockId, onClearRequestedBookTag]);
+
+  useEffect(() => {
+    if (!linkingBlockId) return;
+    const timer = setTimeout(() => {
+      searchJournalAction(linkQuery)
+        .then((res) =>
+          setLinkResults(
+            res.blocks.filter((b) => b.blockId !== linkingBlockId)
+          )
+        )
+        .catch(() => {});
+    }, 180);
+    return () => clearTimeout(timer);
+  }, [linkingBlockId, linkQuery]);
 
   // Prevent overlapping margin rows if consecutive paragraphs are very short
   const positionedBlocks: Array<MarginBlockLayout & { adjustedTop: number }> =
@@ -110,11 +148,13 @@ export function MarginColumn({
     positionedBlocks.push({ ...b, adjustedTop });
     const tags = tagsByBlockId[b.blockId] ?? [];
     const hasBooks = tags.some((t) => t.type === "book");
+    const hasTraits = tags.some((t) => t.type === "trait");
     const hasSentiment = Boolean(sentimentsByBlockId[b.blockId]);
+    const hasImportance = importanceByBlockId[b.blockId] !== undefined && importanceByBlockId[b.blockId] !== null;
     const hasNote = Boolean(b.note);
     const estHeight =
-      tags.length > 0 || hasNote || hasSentiment
-        ? 44 + (hasBooks ? 26 : 0)
+      tags.length > 0 || hasNote || hasSentiment || hasImportance
+        ? 44 + (hasBooks ? 26 : 0) + (hasTraits ? 26 : 0)
         : 28;
     minNextTop = adjustedTop + estHeight;
   }
@@ -129,11 +169,13 @@ export function MarginColumn({
       {positionedBlocks.map((b) => {
         const tags = tagsByBlockId[b.blockId] ?? [];
         const sentiment = sentimentsByBlockId[b.blockId] ?? null;
+        const importance = importanceByBlockId[b.blockId] ?? null;
         const isActive =
           activeBlockId === b.blockId ||
           openMenuBlockId === b.blockId ||
           editingNoteBlockId === b.blockId ||
-          tagInputBlockId === b.blockId;
+          tagInputBlockId === b.blockId ||
+          linkingBlockId === b.blockId;
 
         return (
           <div
@@ -147,6 +189,7 @@ export function MarginColumn({
                   <PaperTag
                     key={entity.id}
                     entity={entity}
+                    prefix={entity.type === "trait" ? "#Growth:" : undefined}
                     onRemove={(entityId) => onRemoveTag(b.blockId, entityId)}
                   />
                 ))}
@@ -161,6 +204,22 @@ export function MarginColumn({
                     }}
                   >
                     {SENTIMENT_LABELS[sentiment]}
+                  </span>
+                ) : null}
+                {importance !== null ? (
+                  <span
+                    className="tabular-nums px-2 py-0.5 text-[11px]"
+                    style={{
+                      backgroundColor:
+                        importance >= 8
+                          ? "var(--accent-soft)"
+                          : "var(--paper-2)",
+                      color: importance >= 8 ? "var(--accent)" : "var(--muted)",
+                      borderRadius: "var(--radius)",
+                      border: "1px solid var(--rule)",
+                    }}
+                  >
+                    {importance}/10
                   </span>
                 ) : null}
               </div>
@@ -186,7 +245,7 @@ export function MarginColumn({
 
                 {openMenuBlockId === b.blockId ? (
                   <div
-                    className="absolute top-full right-0 z-30 mt-1 w-52 p-2"
+                    className="absolute top-full right-0 z-30 mt-1 w-56 p-2.5"
                     style={{
                       backgroundColor: "var(--paper-2)",
                       borderRadius: "var(--radius)",
@@ -210,6 +269,22 @@ export function MarginColumn({
                       />
                     </div>
 
+                    <div className="mb-2">
+                      <div
+                        className="mb-1 px-1 text-[11px] uppercase"
+                        style={{ color: "var(--muted)" }}
+                      >
+                        Importance
+                      </div>
+                      <ImportanceSlider
+                        compact
+                        value={importance}
+                        onChange={(next) => {
+                          onUpdateImportance(b.blockId, next);
+                        }}
+                      />
+                    </div>
+
                     <div
                       className="my-1.5"
                       style={{ borderTop: "1px solid var(--rule)" }}
@@ -227,7 +302,21 @@ export function MarginColumn({
                       style={{ color: "var(--ink)" }}
                     >
                       <Plus className="h-3.5 w-3.5" />
-                      <span>Add #theme / @person / Book</span>
+                      <span>Add tag / book / growth</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOpenMenuBlockId(null);
+                        setLinkingBlockId(b.blockId);
+                        setLinkQuery("");
+                      }}
+                      className="flex w-full cursor-pointer items-center gap-1.5 px-2 py-1.5 text-left text-[14px] hover:opacity-80"
+                      style={{ color: "var(--ink)" }}
+                    >
+                      <Link2 className="h-3.5 w-3.5" />
+                      <span>Link to another entry</span>
                     </button>
 
                     <button
@@ -259,7 +348,47 @@ export function MarginColumn({
               </div>
             </div>
 
-            {/* Book influence link controls when a book is tagged on this block */}
+            {/* Growth trait 1-5 intensity buttons */}
+            {tags
+              .filter((e) => e.type === "trait")
+              .map((trait) => {
+                const currentVal =
+                  traitValuesByKey[`${b.blockId}:${trait.id}`] ?? 3;
+                return (
+                  <div
+                    key={`trait-${trait.id}`}
+                    className="flex items-center gap-1 text-[11px]"
+                  >
+                    <span style={{ color: "var(--muted)" }}>Level:</span>
+                    {[1, 2, 3, 4, 5].map((n) => (
+                      <button
+                        key={n}
+                        type="button"
+                        onClick={() =>
+                          onUpdateTraitValue(b.blockId, trait.id, n)
+                        }
+                        className="tabular-nums h-5 w-5 cursor-pointer text-[11px]"
+                        style={{
+                          backgroundColor:
+                            currentVal === n
+                              ? "var(--accent)"
+                              : "var(--paper-2)",
+                          color:
+                            currentVal === n
+                              ? "var(--paper-2)"
+                              : "var(--muted)",
+                          borderRadius: "var(--radius)",
+                          border: "1px solid var(--rule)",
+                        }}
+                      >
+                        {n}
+                      </button>
+                    ))}
+                  </div>
+                );
+              })}
+
+            {/* Book influence link controls */}
             {tags
               .filter((e) => e.type === "book")
               .map((book) => {
@@ -331,11 +460,113 @@ export function MarginColumn({
                 );
               })}
 
+            {linkingBlockId === b.blockId ? (
+              <div
+                className="flex flex-col gap-1.5 p-2"
+                style={{
+                  backgroundColor: "var(--paper-2)",
+                  borderRadius: "var(--radius)",
+                  boxShadow: "var(--shadow)",
+                }}
+              >
+                <div className="flex items-center justify-between text-[12px]">
+                  <div className="flex gap-2">
+                    {(
+                      [
+                        ["led_to", "Led to"],
+                        ["caused_by", "Caused by"],
+                      ] as const
+                    ).map(([k, lbl]) => (
+                      <button
+                        key={k}
+                        type="button"
+                        onClick={() => setLinkKind(k)}
+                        className="cursor-pointer underline-offset-2"
+                        style={{
+                          color:
+                            linkKind === k ? "var(--accent)" : "var(--muted)",
+                          textDecoration: linkKind === k ? "underline" : "none",
+                        }}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setLinkingBlockId(null)}
+                    className="cursor-pointer text-[11px]"
+                    style={{ color: "var(--muted)" }}
+                  >
+                    Close
+                  </button>
+                </div>
+
+                <input
+                  autoFocus
+                  type="text"
+                  value={linkQuery}
+                  onChange={(e) => setLinkQuery(e.target.value)}
+                  placeholder="Find an entry moment…"
+                  className="px-2 py-1 text-[13px]"
+                  style={{
+                    backgroundColor: "var(--paper)",
+                    color: "var(--ink)",
+                    borderRadius: "var(--radius)",
+                    border: "1px solid var(--rule)",
+                  }}
+                />
+
+                {linkResults.length > 0 ? (
+                  <div className="flex max-h-36 flex-col gap-1 overflow-y-auto">
+                    {linkResults.slice(0, 5).map((r) => (
+                      <button
+                        key={r.blockId}
+                        type="button"
+                        onClick={() => {
+                          onLinkBlocks(b.blockId, r.blockId, linkKind);
+                          setLinkingBlockId(null);
+                        }}
+                        className="cursor-pointer p-1.5 text-left hover:opacity-80"
+                        style={{
+                          backgroundColor: "var(--paper)",
+                          borderRadius: "var(--radius)",
+                        }}
+                      >
+                        <div
+                          className="font-handwritten text-[15px]"
+                          style={{ color: "var(--muted)" }}
+                        >
+                          {formatDateHeader(r.entryDate).fullDate}
+                        </div>
+                        <div
+                          className="truncate text-[12px]"
+                          style={{ color: "var(--ink)" }}
+                        >
+                          {r.text || "(Moment)"}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                ) : linkQuery.trim() ? (
+                  <span
+                    className="text-[12px] italic"
+                    style={{ color: "var(--muted)" }}
+                  >
+                    No matching entries.
+                  </span>
+                ) : null}
+              </div>
+            ) : null}
+
             {tagInputBlockId === b.blockId ? (
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
-                  const val = tagInput.trim().replace(/^[#@]/, "");
+                  const val = tagInput
+                    .trim()
+                    .replace(/^[#@]/, "")
+                    .replace(/^growth:/i, "");
                   if (!val) {
                     setTagInputBlockId(null);
                     return;
@@ -360,12 +591,13 @@ export function MarginColumn({
                   boxShadow: "var(--shadow)",
                 }}
               >
-                <div className="flex gap-2 text-[12px]">
+                <div className="flex flex-wrap gap-2 text-[12px]">
                   {(
                     [
                       ["theme", "#Theme"],
                       ["person", "@Person"],
                       ["book", "Book"],
+                      ["trait", "Growth"],
                     ] as Array<[EntityType, string]>
                   ).map(([kind, label]) => (
                     <button
@@ -394,7 +626,9 @@ export function MarginColumn({
                       ? "Career"
                       : tagKind === "person"
                       ? "Rahul"
-                      : "Book title"
+                      : tagKind === "book"
+                      ? "Book title"
+                      : "Patience"
                   }
                   className="px-2 py-1 text-[14px]"
                   style={{

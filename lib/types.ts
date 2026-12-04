@@ -194,3 +194,68 @@ export interface OpenLibraryCandidate {
   coverUrl: string | null;
   firstPublishYear: number | null;
 }
+
+export type BlockLinkKind = "led_to" | "caused_by";
+
+export interface GrowthPoint {
+  blockId: string;
+  entryDate: string;
+  value: number; // 1-5
+  text: string;
+  sentiment: Sentiment | null;
+  tags: Entity[];
+}
+
+export interface GrowthTraitSummary {
+  entity: Entity;
+  points: GrowthPoint[];
+  firstValue: number | null;
+  latestValue: number | null;
+}
+
+export interface GrowthTraitDetail {
+  entity: Entity;
+  points: GrowthPoint[];
+  firstValue: number | null;
+  latestValue: number | null;
+}
+
+export interface ReviewBlockItem {
+  blockId: string;
+  entryDate: string;
+  text: string;
+  sentiment: Sentiment | null;
+  tags: Entity[];
+  media: MediaItem[];
+}
+
+export interface TurningPointItem {
+  blockId: string;
+  entryDate: string;
+  year: number;
+  text: string;
+  importance: number;
+  sentiment: Sentiment | null;
+  tags: Entity[];
+  media: MediaItem[];
+}
+
+export interface RippleNode {
+  blockId: string;
+  entryDate: string;
+  text: string;
+  importance: number | null;
+  depth: number;
+}
+
+export interface RippleEdge {
+  fromBlock: string;
+  toBlock: string;
+  kind: BlockLinkKind;
+}
+
+export interface RippleGraphData {
+  rootBlockId: string;
+  nodes: RippleNode[];
+  edges: RippleEdge[];
+}

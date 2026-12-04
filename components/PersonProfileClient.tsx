@@ -13,6 +13,7 @@ import { preparePhotoForUpload } from "@/lib/photoClient";
 import { formatDateHeader, getTodayDateString } from "@/lib/utils";
 import { PaperClip } from "@/components/PaperClip";
 import { StatSlip } from "@/components/StatSlip";
+import { RoughSparkline } from "@/components/RoughSparkline";
 import { MomentCard } from "@/components/MomentCard";
 import { PhotoGrid } from "@/components/PhotoGrid";
 import { EmptyNote } from "@/components/EmptyNote";
@@ -370,6 +371,34 @@ export function PersonProfileClient({ detail }: { detail: PersonDetail }) {
           label="important"
         />
       </section>
+
+      {/* Monthly interaction sparkline */}
+      {detail.monthlyCounts.length > 0 ? (
+        <section
+          className="flex items-center justify-between gap-6 px-5 py-4"
+          style={{
+            backgroundColor: "var(--paper-2)",
+            borderRadius: "var(--radius)",
+            boxShadow: "var(--shadow)",
+          }}
+        >
+          <div>
+            <div className="text-[15px]" style={{ color: "var(--ink)" }}>
+              Interaction frequency
+            </div>
+            <div className="text-[13px]" style={{ color: "var(--muted)" }}>
+              {detail.monthlyCounts[0]!.month} →{" "}
+              {detail.monthlyCounts[detail.monthlyCounts.length - 1]!.month}
+            </div>
+          </div>
+          <RoughSparkline
+            values={detail.monthlyCounts.map((m) => m.count)}
+            width={280}
+            height={44}
+            ariaLabel={`Monthly interactions with ${detail.entity.name}`}
+          />
+        </section>
+      ) : null}
 
       {/* Journey stepper */}
       <section
